@@ -751,3 +751,7 @@ Brave 1.99.57 unpacked (official GitHub release zip, sha256 verified) at `~/.loc
 The first screenshot found two bugs the Node tests could not: tooltip bubbles pinned open in the deep:bpm / deep:keys legends (CSS specificity, `tests/verify_tooltips.js`), and the ops date axis overlapping on phones (day number only now, check in `verify_deep_uptime.js`). Open design question for Bar: a stage row says "ok 100%" while some of its days are yellow (the chip is the current state, the days are history).
 
 Follow-up (same day): Bar installed `/etc/apparmor.d/brave-local` (Brave's shipped profile, path changed to `~/.local/opt/brave/brave`). Brave now runs fully sandboxed: no `--no-sandbox`, renderers in their own user namespace with seccomp=2. Start it with `chrome-devtools start --executablePath ~/.local/opt/brave/brave --isolated --chromeArg=--disable-gpu`. The `--no-sandbox` note above is obsolete.
+
+## 2026-11-12 - Per-day stage status deployed
+
+Bar chose "per day" for the open design question above. `b0afd7b9` removes the week-wide stage chip; each of the 35 day cells in deep:uptime is a tappable button with its own bubble ("8.11: partial, 1 min lost"), and the stat card counts stages whose every day is ok ("0/5 stages without a fault" live this week). Pushed with Bar's go; Pages deploy succeeded. Verified live in Brave at 390px: 35/35 day cells are buttons with bubbles, 0 bubbles visible untapped, doc width 390, card reads 0/5. Still open: the rounded weekly `uptime_pct` text beside yellow days; the open issues listed in the round-2 entry.
