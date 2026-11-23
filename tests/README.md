@@ -35,6 +35,7 @@ node tests/verify_deep_uptime.js                # deep:uptime ops view + legacy 
 node tests/verify_no_dashes.js                  # no em/en dashes on the page, data dashes normalised
 node tests/verify_tooltips.js                   # "?" bubbles stay hidden until opened, in any container
 .venv/bin/python tests/verify_ops.py            # ops detector + uptime.json ops block
+.venv/bin/python tests/verify_db_recovery.py    # dropped DB connection cannot crash the collector
 
 # proxy engine (lower-level interpreters, see notes in each file)
 .venv/bin/python tests/verify_proxy_healing.py          # frozen proxy is detected + healed
@@ -58,6 +59,7 @@ node tests/verify_deep_uptime.js && \
 node tests/verify_no_dashes.js && \
 node tests/verify_tooltips.js && \
 .venv/bin/python tests/verify_ops.py && \
+.venv/bin/python tests/verify_db_recovery.py && \
 .venv/bin/python tests/verify_proxy_healing.py && \
 shazamio/.venv/bin/python tests/verify_capture_timeout.py --live && \
 echo "ALL SUITES PASSED"
@@ -111,6 +113,7 @@ diff -q /tmp/live.html /tmp/committed.html && echo "live == main"
 | `verify_no_dashes.js` | No em/en dash anywhere in `docs/index.html`; the real `esc()` turns dashes in data text into a hyphen while `escAttr()` keeps the raw value so artist/title lookups still match. |
 | `verify_tooltips.js` | The `.help-bubble` / `.tip-pop` hide and show rules are `!important`, so a container rule such as `.bpm-legend span{display:inline-flex}` cannot pin a tooltip bubble open on the page. |
 | `verify_ops.py` | The ops detector and `uptime.json.ops`: a reboot is not a station outage (stale pid file / thread id / another station's proxy), a heartbeat gap becomes a listening incident, incidents are bounded and idempotent, a single dark station is visible (the old any-station metric hid it), public text has no hostnames or paths. 39 checks. |
+| `verify_db_recovery.py` | A DB connection that drops mid-statement (SSL SYSCALL EOF) makes `_execute` return None and `insert_tracks_bulk` return 0 instead of raising, the next write reconnects, and a failure on a live connection (statement timeout) still rolls back. Before the fix, rollback on the closed connection raised `InterfaceError` and crashed the collector 5 times in Nov 2026. Fake connections, never touches the real DB. |
 | `verify_capture_timeout.py` | A stalled stream (accepts the connection, then goes silent) cannot freeze a station loop: ffmpeg gives up on its own via `-rw_timeout`; if it will not, the Python `CAPTURE_TIMEOUT` kills it; a cancelled capture leaves no orphan ffmpeg; and a healthy stream still captures exactly the expected WAV. This is the bug that cost radio-darom 5h19m of airtime on 2026-09-15. |
 | `verify_proxy_healing.py` | `_loop_verdict()` tells frozen from mid-backoff from never-started; a genuinely frozen proxy (bounds disabled, stalled stream) is reported stale even though its HTTP server answers; `start_one()` restarts it (not `already_running`), the restart is bounded by the cooldown, it is recorded as a **bounded outage** for the uptime panel, and a healthy proxy is left alone. |
 

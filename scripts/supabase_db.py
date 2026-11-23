@@ -202,8 +202,25 @@ class SupabaseDB:
                 return cur.rowcount
         except Exception as exc:
             print(f"[supabase_db] execute failed: {exc}", flush=True)
-            self._conn.rollback()
+            self._rollback_quietly()
             return None
+
+    def _rollback_quietly(self) -> None:
+        """Roll back after a failed statement. Never raises.
+
+        After a dropped connection (SSL SYSCALL EOF) psycopg2 marks it closed,
+        and rollback() raises InterfaceError from inside the caller's except
+        block - that crashed the collector 5 times in Nov 2026. A closed
+        connection has nothing to roll back; the `conn` property reconnects
+        on the next call.
+        """
+        conn = self._conn
+        if conn is None or conn.closed:
+            return
+        try:
+            conn.rollback()
+        except Exception as exc:
+            print(f"[supabase_db] rollback failed: {exc}", flush=True)
 
     # ── Stations ───────────────────────────────────────────────────────
 
@@ -298,7 +315,7 @@ class SupabaseDB:
                 self.conn.commit()
         except Exception as exc:
             print(f"[supabase_db] bulk insert failed: {exc}", flush=True)
-            self._conn.rollback()
+            self._rollback_quietly()
         return inserted
 
     def track_exists(

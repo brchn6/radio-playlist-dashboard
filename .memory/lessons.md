@@ -531,3 +531,9 @@ zero-warning posture. Same reasoning applies to any generated class name.
 **What went wrong:** the deep:bpm and deep:keys legends embed a `helpTip()` inside `.bpm-legend`, whose rule `.bpm-legend span{display:inline-flex}` (0,1,1) beats `.help-bubble{display:none}` (0,1,0). The bubble was a permanent dark text box on the live page. The Node DOM-stub tests could not see it because they do not apply CSS, and head1 has no browser.
 **Correct approach:** the hide/show rules for tooltip bubbles (`.help-tip .help-bubble`, `.tip .tip-pop`) are `!important`, guarded by `tests/verify_tooltips.js`. When adding a container rule of the form `.x span{...}`, remember any "?" inside it.
 **Files/commands involved:** `docs/index.html` tooltip CSS, `node tests/verify_tooltips.js`.
+
+## 2026-11-23 - Cleanup inside an except block must not raise
+
+**What went wrong:** `_execute` caught a dropped-connection error and called `self._conn.rollback()`, which raised `InterfaceError: connection already closed` from inside the except block. The "never raises" wrapper raised, and the collector crashed 5 times.
+**Correct approach:** cleanup in an error path checks the state it needs (`conn.closed`) and is itself wrapped so it cannot raise. Find the real traceback in `logs/updater.log` (stdout/stderr go there, not to the journal) before guessing.
+**Files/commands involved:** `scripts/supabase_db.py::_rollback_quietly`, `tests/verify_db_recovery.py`.

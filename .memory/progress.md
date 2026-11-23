@@ -759,3 +759,9 @@ Bar chose "per day" for the open design question above. `b0afd7b9` removes the w
 ## 2026-11-23 - Worktree and branch cleanup
 
 Removed the 7 clean worktrees in `../radio-playlist-dashboard.worktrees/` (outside the repo, against the worktree rule) and deleted the 15 local branches already merged into main. Only `main` remains locally. The 6 merged remote branches on origin are untouched (deleting them needs a push).
+
+## 2026-11-23 - Collector no longer crashes on a dropped DB connection
+
+`logs/updater.log` holds 5 identical crashes: SSL SYSCALL EOF in `_execute`, then `self._conn.rollback()` on the closed connection raised `InterfaceError` out of the except block and `updater.py` exited. Fix: `SupabaseDB._rollback_quietly()` skips rollback on a closed connection and never raises; used by `_execute` and `insert_tracks_bulk` (the only two rollback sites). The `conn` property already reconnects on the next call. Test `tests/verify_db_recovery.py` (8 checks, red on the old code). Other suites green (verify_track_flags, verify_ops, verify_proxy_healing, verify_bpm_profile, verify_capture_timeout with shazamio venv). The running collector picks the fix up only after `systemctl --user restart radio-updater`.
+
+Seen in the log, not fixed: many `execute failed: canceling statement due to statement timeout` lines (a separate issue; those writes are dropped, the collector keeps running).
