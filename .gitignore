@@ -43,3 +43,6 @@ docs/data/
 /docs/cooccurrence-graph.html
 /docs/markov-graph.html
 /docs/soundcloud.html
+
+# git worktrees (repo rule: <repo>/.worktrees/<branch>)
+.worktrees/
