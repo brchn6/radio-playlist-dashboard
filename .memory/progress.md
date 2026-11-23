@@ -755,3 +755,7 @@ Follow-up (same day): Bar installed `/etc/apparmor.d/brave-local` (Brave's shipp
 ## 2026-11-12 - Per-day stage status deployed
 
 Bar chose "per day" for the open design question above. `b0afd7b9` removes the week-wide stage chip; each of the 35 day cells in deep:uptime is a tappable button with its own bubble ("8.11: partial, 1 min lost"), and the stat card counts stages whose every day is ok ("0/5 stages without a fault" live this week). Pushed with Bar's go; Pages deploy succeeded. Verified live in Brave at 390px: 35/35 day cells are buttons with bubbles, 0 bubbles visible untapped, doc width 390, card reads 0/5. Still open: the rounded weekly `uptime_pct` text beside yellow days; the open issues listed in the round-2 entry.
+
+## 2026-11-23 - Worktree and branch cleanup
+
+Removed the 7 clean worktrees in `../radio-playlist-dashboard.worktrees/` (outside the repo, against the worktree rule) and deleted the 15 local branches already merged into main. Only `main` remains locally. The 6 merged remote branches on origin are untouched (deleting them needs a push).
