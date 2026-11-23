@@ -765,3 +765,7 @@ Removed the 7 clean worktrees in `../radio-playlist-dashboard.worktrees/` (outsi
 `logs/updater.log` holds 5 identical crashes: SSL SYSCALL EOF in `_execute`, then `self._conn.rollback()` on the closed connection raised `InterfaceError` out of the except block and `updater.py` exited. Fix: `SupabaseDB._rollback_quietly()` skips rollback on a closed connection and never raises; used by `_execute` and `insert_tracks_bulk` (the only two rollback sites). The `conn` property already reconnects on the next call. Test `tests/verify_db_recovery.py` (8 checks, red on the old code). Other suites green (verify_track_flags, verify_ops, verify_proxy_healing, verify_bpm_profile, verify_capture_timeout with shazamio venv). The running collector picks the fix up only after `systemctl --user restart radio-updater`.
 
 Seen in the log, not fixed: many `execute failed: canceling statement due to statement timeout` lines (a separate issue; those writes are dropped, the collector keeps running).
+
+Follow-up (same day): Bar said restart; `radio-updater` restarted 18:14:56 IST, new_track logged right away, first publish ok at 16:17:04Z, NRestarts=0. The fix is live.
+
+New finding, not fixed: `generate_data.py` times out (`[publish] generate failed: timed out after 300 s`) on 17-33% of publish cycles since 2026-11-20 (Nov 21: 454 ok / 228 failed; Nov 22: 597/126; Nov 23: 346/117). The next cycle usually succeeds, so the page stays fresh but lags. Likely tied to the DB `statement timeout` lines. Not yet diagnosed.
