@@ -431,6 +431,99 @@ def filter_cross(cross_tracks: list[dict[str, Any]], flags: dict[str, dict[str, 
     return [t for t in cross_tracks if song_key(t) not in flags][:limit]
 
 
+# ── Headline numbers from the mirror (were full-table SQL every cycle) ──
+# Until 2026-11-28 these ran in Postgres on every ~2 min publish: the
+# cross-station GROUP BY alone took ~6 s per call over 295k rows, and together
+# they kept the database busy enough that it stalled and publishes failed
+# (track_flags reads and 300 s timeouts). The mirror holds the same rows (see
+# MIRROR_RECONCILE_HOURS), so each function below reproduces its SQL exactly.
+
+def stats_from_tracks(tracks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Same as SupabaseDB.get_stats() (no station filter)."""
+    artists: set[str] = set()
+    songs: set[str] = set()
+    first = last = None
+    for t in tracks:
+        a, ti, ts = t.get("artist"), t.get("title"), t.get("recognized_at")
+        if a is not None:
+            artists.add(a.lower())
+            if ti is not None:
+                songs.add(a.lower() + "|" + ti.lower())
+        if ts:
+            first = ts if first is None or ts < first else first
+            last = ts if last is None or ts > last else last
+    return {
+        "total_tracks": len(tracks),
+        "unique_tracks": len(songs),
+        "unique_artists": len(artists),
+        "first_track_at": first,
+        "last_track_at": last,
+    }
+
+
+def count_by_date_from_tracks(tracks: list[dict[str, Any]], now: datetime,
+                              days: int = 45) -> list[dict[str, Any]]:
+    """Same as SupabaseDB.get_track_count_by_date(): UTC date, last N days."""
+    cutoff = now - timedelta(days=days)
+    counts: dict[str, int] = defaultdict(int)
+    for t in tracks:
+        dt = t.get("_dt") or parse_utc(t.get("recognized_at") or "")
+        if dt is not None and dt >= cutoff:
+            counts[dt.strftime("%Y-%m-%d")] += 1
+    return [{"date": d, "count": counts[d]} for d in sorted(counts)]
+
+
+def current_from_tracks(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Same as SupabaseDB.get_all_current_tracks(): max id per station,
+    ordered by station id."""
+    best: dict[Any, dict[str, Any]] = {}
+    for t in tracks:
+        sid = t.get("station_id")
+        if sid is None or t.get("id") is None:
+            continue
+        if sid not in best or t["id"] > best[sid]["id"]:
+            best[sid] = t
+    return [dict(best[sid]) for sid in sorted(best)]
+
+
+def cross_station_from_tracks(tracks: list[dict[str, Any]], stations: list[dict[str, Any]],
+                              min_stations: int = 2, limit: int = 30) -> list[dict[str, Any]]:
+    """Same as SupabaseDB.get_cross_station_tracks(): grouped on the exact
+    (artist, title, text), songs heard on >= min_stations stations, ranked by
+    station count then plays. Ties break on (artist, title, text) so the file
+    does not reshuffle between cycles (the SQL order was arbitrary there)."""
+    by_id = {s["id"]: s for s in stations}
+    groups: dict[tuple, dict[str, Any]] = {}
+    for t in tracks:
+        key = (t.get("artist"), t.get("title"), t.get("text"))
+        g = groups.get(key)
+        ts = t.get("recognized_at")
+        if g is None:
+            g = groups[key] = {"ids": set(), "plays": 0, "first": ts, "last": ts}
+        g["ids"].add(t.get("station_id"))
+        g["plays"] += 1
+        if ts and (g["first"] is None or ts < g["first"]):
+            g["first"] = ts
+        if ts and (g["last"] is None or ts > g["last"]):
+            g["last"] = ts
+    rows = []
+    for (artist, title, text), g in groups.items():
+        if len(g["ids"]) < min_stations:
+            continue
+        st = [by_id[i] for i in g["ids"] if i in by_id]
+        rows.append({
+            "artist": artist, "title": title, "text": text,
+            "station_count": len(g["ids"]),
+            "station_names": ", ".join(sorted(s["name"] for s in st)),
+            "station_slugs": ", ".join(sorted(s["slug"] for s in st)),
+            "total_plays": g["plays"],
+            "first_seen": g["first"], "last_seen": g["last"],
+        })
+    rows.sort(key=lambda r: (-r["station_count"], -r["total_plays"],
+                             r["artist"] or "", r["title"] or "", r["text"] or ""))
+    return rows[:limit]
+
+
 def build_jingles(flagged_tracks: list[dict[str, Any]], flags: dict[str, dict[str, Any]],
                   now: datetime) -> dict[str, Any]:
     """jingles.json: every flagged song_key with its play counts (see contract.md).
@@ -1631,7 +1724,6 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
     flags = load_flags(db)
     stations = db.get_stations()
     slugs = [s["slug"] for s in stations]
-    total_count = db.get_all_tracks_count()
     now = datetime.now(timezone.utc)
     sizes: dict[str, int] = {}
     # A change in the flag set must reach every music aggregate now, not when
@@ -1655,6 +1747,7 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
         t["_il"] = dt.astimezone(IL_TZ)
         annotated.append(t)
     tracks = annotated
+    total_count = len(tracks)  # was SELECT COUNT(*) FROM tracks every cycle
     # music: every music aggregate reads ONLY this. tracks stays the raw log.
     music, flagged_tracks = split_flagged(tracks, flags)
 
@@ -1677,7 +1770,7 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
     write_json(output_dir / "stations.json", stations, sizes, "stations.json")
 
     # ── Now Playing: add first_seen_at and duration_seconds ───────
-    current_tracks = db.get_all_current_tracks()
+    current_tracks = current_from_tracks(tracks)
     current_annotated = []
     for ct in current_tracks:
         # Build station-specific history (sorted oldest first)
@@ -1872,28 +1965,29 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
     # The ranking is SQL over raw tracks, so over-fetch and drop flagged rows
     # in Python. One song_key can span several SQL groups (case / text
     # variants), hence the generous headroom.
-    cross_tracks = filter_cross(
-        db.get_cross_station_tracks(limit=CROSS_LIMIT + 5 * len(flags) + 20), flags)
-    for t in cross_tracks:
-        station_slugs = (t.get("station_slugs") or "").split(",")
-        per_station: dict[str, int] = {}
-        for slug in station_slugs:
-            slug = slug.strip()
-            if not slug:
-                continue
-            count = station_song_counts.get(slug, {}).get(song_key(t), 0)
-            if count > 0:
-                per_station[slug] = count
-        total = sum(per_station.values())
-        t["per_station"] = per_station
-        t["pct_by_station"] = {
-            slug: round(count / total * 100, 1)
-            for slug, count in per_station.items()
-        } if total > 0 else {}
+    def build_cross() -> dict[str, Any]:
+        cross_tracks = filter_cross(cross_station_from_tracks(
+            tracks, stations, limit=CROSS_LIMIT + 5 * len(flags) + 20), flags)
+        for t in cross_tracks:
+            station_slugs = (t.get("station_slugs") or "").split(",")
+            per_station: dict[str, int] = {}
+            for slug in station_slugs:
+                slug = slug.strip()
+                if not slug:
+                    continue
+                count = station_song_counts.get(slug, {}).get(song_key(t), 0)
+                if count > 0:
+                    per_station[slug] = count
+            total = sum(per_station.values())
+            t["per_station"] = per_station
+            t["pct_by_station"] = {
+                slug: round(count / total * 100, 1)
+                for slug, count in per_station.items()
+            } if total > 0 else {}
+        return {"tracks": cross_tracks}
 
     maybe_write_json(output_dir / "cross_station.json", "cross_station.json",
-                     lambda: {"tracks": cross_tracks},
-                     sizes, slow_s, now)
+                     build_cross, sizes, slow_s, now)
     # Cluster graph is a meta-analysis: only regenerate every CLUSTER_REFRESH_HOURS.
     # The 30-second poll shouldn't shuffle the force graph — it's confusing and wasteful.
     cluster_path = output_dir / "clusters.json"
@@ -1959,8 +2053,8 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
         }, sizes, "transition_map.json")
 
     # headline stats — the only file that always changes (updated_at heartbeat)
-    stats = db.get_stats()
-    stats["tracks_by_date"] = db.get_track_count_by_date()
+    stats = stats_from_tracks(tracks)
+    stats["tracks_by_date"] = count_by_date_from_tracks(tracks, now)
     stats["non_music"] = db.get_non_music_stats()
 
     # ── Flagged non-music tracks: their own file + headline counts ──

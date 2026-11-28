@@ -82,6 +82,12 @@ def make_tracks() -> list[dict]:
                     "bpm": 120.0, "musical_key": "C major",
                 })
                 nid += 1
+    # "Now playing" = MAX(id) per station (current_from_tracks, same as the old
+    # get_all_current_tracks SQL). Give st-a's newest jingle play the highest
+    # id so st-a is on the jingle; st-b's max id is a Song B row.
+    newest_jingle = max((r for r in rows if r["station_slug"] == "st-a"
+                         and r["artist"] == JINGLE_ARTIST), key=lambda r: r["recognized_at"])
+    newest_jingle["id"] = nid
     rows.sort(key=gd.track_order_key, reverse=True)
     return rows
 
@@ -108,15 +114,6 @@ class FakeDB:
 
     def get_all_tracks_count(self):
         return len(make_tracks())
-
-    def get_all_current_tracks(self):
-        # st-a is on the jingle right now, st-b on a song
-        return [
-            {"station_slug": "st-a", "artist": JINGLE_ARTIST, "title": JINGLE_TITLE,
-             "recognized_at": iso(NOW - timedelta(minutes=1))},
-            {"station_slug": "st-b", "artist": "Beta Band", "title": "Song B",
-             "recognized_at": iso(NOW - timedelta(minutes=1))},
-        ]
 
     def get_cross_station_tracks(self, min_stations=2, limit=30):
         # SQL ranks the jingle first (most plays) - Python must drop it.
