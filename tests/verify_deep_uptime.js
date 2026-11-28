@@ -174,6 +174,10 @@ const statusOf = s => (STATUS_CHIP[s] ? s : 'unknown');
   check('day title states minutes lost', !lostDay || out.includes('אבדו'));
   check('stage tips are helpTips', OPS.stages.filter(s => s.tip).every(s => out.includes('<span class="help-bubble" role="tooltip">' + s.tip.replace(/&/g, '&amp;').replace(/</g, '&lt;'))));
   check('stage rows carry no week-wide status chip (status is per day)', stageChunks.every(c => !/class="chip[ "]/.test(c.split('<div class="ops-strip">')[0])));
+  // 99.99% (a lost minute in a week) beside yellow days must not print as a rounded 100%.
+  const collChunk = stageChunks[OPS.stages.findIndex(s => s.id === 'collector')] || '';
+  const collPct = (collChunk.match(/ops-stage-pct">([^<]*)</) || [])[1];
+  check('99.99% prints as 99.9%, never a rounded 100%', collPct === '99.9%', collPct);
   check('null uptime_pct reads "לא נמדד", never null%', !/null%|NaN|undefined/.test(out) &&
     OPS.stages.filter(s => s.uptime_pct == null).every(s => (stageChunks[OPS.stages.indexOf(s)] || '').includes('לא נמדד')));
 

@@ -191,6 +191,33 @@ class SupabaseDB:
             print(f"[supabase_db] query failed: {exc}", flush=True)
             return []
 
+    def query_checked(self, sql: str, params: list[Any] | None = None
+                      ) -> list[dict[str, Any]] | None:
+        """Like _query, but None on failure instead of [].
+
+        _query's [] cannot be told apart from "no rows". A reader whose empty
+        result would itself be a finding (ops_monitor: no saved tracks = every
+        play lost) must use this, or a stalled DB becomes a false incident.
+        """
+        if not self.connected():
+            return None
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(sql, params or [])
+                cols = [d[0] for d in cur.description] if cur.description else []
+                rows = []
+                for row in cur.fetchall():
+                    d = dict(zip(cols, row))
+                    for k, v in d.items():
+                        if isinstance(v, datetime):
+                            d[k] = v.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    rows.append(d)
+                return rows
+        except Exception as exc:
+            print(f"[supabase_db] query failed: {exc}", flush=True)
+            self._rollback_quietly()
+            return None
+
     def _execute(self, sql: str, params: list[Any] | None = None) -> int | None:
         """Execute a write statement. Returns rowcount or None on failure."""
         if not self.connected():
@@ -785,7 +812,7 @@ class SupabaseDB:
         # ops_monitor writes 8 ops_station_day rows a day plus its incidents;
         # they have their own reader (get_ops_events) and must not push real
         # outages out of this LIMIT (review, 2026-11-11).
-        from ops_model import OPS_EVENT_TYPES
+        from ops_model import OPS_EVENT_TYPES, RETRACTED_TYPE
         return self._query(
             """SELECT id, event_type, source, started_at, ended_at,
                       duration_seconds, description, created_at
@@ -794,7 +821,7 @@ class SupabaseDB:
                  AND event_type <> ALL(%s)
                ORDER BY started_at DESC
                LIMIT %s""",
-            [days, list(OPS_EVENT_TYPES), limit],
+            [days, list(OPS_EVENT_TYPES) + [RETRACTED_TYPE], limit],
         )
 
     def get_ops_events(self, days: int = 8) -> list[dict[str, Any]]:

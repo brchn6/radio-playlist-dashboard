@@ -3744,7 +3744,13 @@ function opsChip(status, text) {
   const c = chip(text || OPS_STATUS[s].label, OPS_STATUS[s].tone);
   return s === 'unknown' ? '<span class="ops-gray">' + c + '</span>' : c;
 }
-function opsPct(v) { return v == null || isNaN(v) ? null : Math.round(Number(v) * 10) / 10; }
+/* One decimal, never rounded UP to 100: 99.99 (a lost minute in a week) shows
+   99.9, not a "100%" beside yellow days. Same rule as ops_model.pct1. */
+function opsPct(v) {
+  if (v == null || isNaN(v)) return null;
+  const n = Math.min(100, Math.max(0, Number(v)));
+  return n >= 100 ? 100 : Math.floor(n * 10) / 10;
+}
 // Colour of a single percentage (station grid): same thresholds as the legacy dots.
 function opsPctStatus(v) { return v == null ? 'unknown' : v >= 99.5 ? 'ok' : v >= 95 ? 'partial' : 'failed'; }
 /* Saved % uses the backend's saving thresholds (ops_model SAVED_OK_PCT /

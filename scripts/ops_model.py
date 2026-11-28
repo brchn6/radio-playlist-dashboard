@@ -29,6 +29,7 @@ the machine detail stays in the private `description` column.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
@@ -38,6 +39,9 @@ IL_TZ = ZoneInfo("Asia/Jerusalem")
 INCIDENT_TYPES = ("host_down", "listening_gap", "saving_gap", "collector_down", "publish_failed")
 DAY_TYPE = "ops_station_day"
 OPS_EVENT_TYPES = INCIDENT_TYPES + (DAY_TYPE,)
+# A saving_gap whose plays were saved later is relabelled to this (kept for
+# audit, not an ops row, so it leaves the page). Written only by ops_monitor.
+RETRACTED_TYPE = "saving_gap_retracted"
 
 STAGE_OF = {
     "host_down": "host",
@@ -87,6 +91,18 @@ def parse_ts(value: Any) -> datetime | None:
 
 def iso(moment: datetime | None) -> str | None:
     return None if moment is None else moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pct1(value: float) -> float:
+    """Percent to one decimal, never rounded UP to 100: 99.96 -> 99.9.
+
+    round() printed "100%" beside a stage whose days were yellow (a 1-minute
+    outage in a week is 99.99%). Anything short of 100 stays below it.
+    """
+    value = max(0.0, min(100.0, value))
+    if value >= 100.0:
+        return 100.0
+    return math.floor(value * 10) / 10
 
 
 def worst(statuses: Iterable[str]) -> str:
@@ -249,6 +265,12 @@ def build_ops(rows: list[dict[str, Any]], stations: list[dict[str, Any]],
                               "end": end, "detail": _description_json(r)})
 
     covered_days = [d for d in days if any((s, d) in day_rows for s in slugs)]
+    # The collector is observed only on days whose journal could be read
+    # (review #7: an unreadable journal used to read as a clean day). Rows
+    # written before the key existed count as read.
+    collector_days = [d for d in covered_days
+                      if any(day_rows.get((s, d), {}).get("collector_read", True) is not False
+                             for s in slugs if (s, d) in day_rows)]
     # Publishing is observed only on days with dated publish runs.
     publish_days = [d for d in covered_days
                     if any(int(day_rows.get((s, d), {}).get("publish_runs", 0) or 0) > 0 for s in slugs)]
@@ -273,7 +295,7 @@ def build_ops(rows: list[dict[str, Any]], stations: list[dict[str, Any]],
         if total <= 0:
             return None
         lost = sum(lost_in(iv, a, b) for a, b in sp)
-        return round(max(0.0, 100.0 * (1 - lost / total)), 1)
+        return pct1(100.0 * (1 - lost / total))
 
     # ── per station ──
     station_out: dict[str, Any] = {}
@@ -322,7 +344,7 @@ def build_ops(rows: list[dict[str, Any]], stations: list[dict[str, Any]],
     stage_pct = {
         "listening": round(sum(listen_pcts) / len(listen_pcts), 1) if listen_pcts else None,
         "saving": round(100.0 * total_saved / total_plays, 1) if total_plays else None,
-        "collector": pct_from_lost(intervals("collector_down")),
+        "collector": pct_from_lost(intervals("collector_down"), collector_days),
         "publishing": pct_from_lost(intervals("publish_failed"), publish_days),
         "host": pct_from_lost(host_iv),
     }
@@ -331,7 +353,8 @@ def build_ops(rows: list[dict[str, Any]], stations: list[dict[str, Any]],
         "listening": strip(lambda lo, hi: max((lost_in(listen_iv[s], lo, hi) for s in slugs), default=0)),
         "saving": strip(lambda lo, hi: max((lost_in(intervals("saving_gap", s), lo, hi) for s in slugs),
                                            default=0), day_saved_status),
-        "collector": strip(lambda lo, hi: lost_in(intervals("collector_down"), lo, hi)),
+        "collector": strip(lambda lo, hi: lost_in(intervals("collector_down"), lo, hi),
+                           day_list=collector_days),
         "publishing": strip(lambda lo, hi: lost_in(intervals("publish_failed"), lo, hi),
                             day_list=publish_days),
         "host": strip(lambda lo, hi: lost_in(host_iv, lo, hi)),

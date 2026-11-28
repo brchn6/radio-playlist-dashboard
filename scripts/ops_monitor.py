@@ -46,7 +46,7 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 from ops_model import (DAY_TYPE, IL_TZ, INCIDENT_TYPES, OPS_EVENT_TYPES,  # noqa: E402
-                       iso, local_day_bounds, parse_ts)
+                       RETRACTED_TYPE, iso, local_day_bounds, parse_ts)
 
 LOG_DIR = Path(os.environ.get("RADIO_LOG_DIR", PROJECT_ROOT / "logs"))
 
@@ -306,7 +306,8 @@ def publish_runs_per_day(runs: list[dict[str, Any]]) -> dict[str, int]:
 
 def day_rows(per_station_days: dict[str, dict[str, dict[str, int]]], since: datetime,
              now: datetime, slugs: list[str],
-             publish_days: dict[str, int] | None = None) -> list[dict[str, Any]]:
+             publish_days: dict[str, int] | None = None,
+             collector_read: bool = True) -> list[dict[str, Any]]:
     """One ops_station_day row per station per local day fully inside the
     window (today counts up to now). Partial first days are skipped so a later
     narrower scan can never overwrite a full count with a partial one."""
@@ -322,7 +323,10 @@ def day_rows(per_station_days: dict[str, dict[str, dict[str, int]]], since: date
                 c = per_station_days.get(s, {}).get(d, {"plays": 0, "saved": 0})
                 out.append(_row(DAY_TYPE, s, lo, min(hi, now),
                                 {"plays": c["plays"], "saved": c["saved"],
-                                 "publish_runs": (publish_days or {}).get(d, 0)}))
+                                 "publish_runs": (publish_days or {}).get(d, 0),
+                                 # False = the collector journal could not be
+                                 # read: the collector stage is unknown that day.
+                                 "collector_read": collector_read}))
         day += timedelta(days=1)
     return out
 
@@ -341,13 +345,47 @@ def detect_all(inputs: dict[str, Any], since: datetime, now: datetime) -> list[d
         save_rows, per_days[s] = detect_saving(s, inputs["recognitions"].get(s, []),
                                                inputs["tracks"].get(s, []), since, now)
         rows += save_rows
-    rows += detect_collector_down(inputs["collector"], since)
+    collector = inputs.get("collector")          # None = journal unreadable
+    rows += detect_collector_down(collector or [], since)
     runs = inputs.get("publish_runs")
     if runs is None:
         runs = parse_publish_runs(inputs.get("publish_log", []))
     rows += detect_publish_failures(runs, since)
-    rows += day_rows(per_days, since, now, inputs["slugs"], publish_runs_per_day(runs))
+    rows += day_rows(per_days, since, now, inputs["slugs"], publish_runs_per_day(runs),
+                     collector_read=collector is not None)
     return rows
+
+
+def stale_saving_gaps(existing: list[dict[str, Any]], detected: list[dict[str, Any]],
+                      recognitions: dict[str, list[dict[str, Any]]],
+                      since: datetime) -> list[dict[str, Any]]:
+    """saving_gap rows in the DB that this run no longer detects AND whose
+    plays are still in the proxy logs (so the absence is a fact - the plays
+    were saved later - not a rotated log). Only rows that start inside the
+    scan are judged; they were re-detected from complete input. Review #8:
+    such rows used to stay on the page forever."""
+    live = {(r["source"], r["started_at"]) for r in detected if r["event_type"] == "saving_gap"}
+    out = []
+    for r in existing:
+        start = parse_ts(r.get("started_at"))
+        if start is None or start < since or (r["source"], iso(start)) in live:
+            continue
+        end = parse_ts(r.get("ended_at")) or start
+        if any(start <= x["ts"] <= end for x in recognitions.get(r["source"], [])):
+            out.append(r)
+    return out
+
+
+def retract(db, rows: list[dict[str, Any]]) -> int:
+    """Relabel stale saving_gap rows (kept for audit, gone from the page)."""
+    n = 0
+    for r in rows:
+        rc = db._execute(
+            """UPDATE system_events SET event_type = %s
+               WHERE id = %s AND event_type = 'saving_gap'""",
+            [RETRACTED_TYPE, r["id"]])
+        n += int(bool(rc))
+    return n
 
 
 # ═══════════════════════════ raw readers (I/O) ═══════════════════════════
@@ -425,14 +463,18 @@ def read_boots() -> list[dict[str, Any]]:
             for b in boots]
 
 
-def read_collector_journal(since: datetime) -> list[dict[str, Any]]:
+def read_collector_journal(since: datetime) -> list[dict[str, Any]] | None:
+    """Journal records of the collector unit, or None if journalctl failed."""
     try:
-        out = subprocess.run(
+        proc = subprocess.run(
             ["journalctl", "--user", "-u", "radio-updater.service", "-o", "json", "--no-pager",
              "--since", since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")],
-            capture_output=True, text=True, timeout=60).stdout
+            capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None                     # unreadable: never "no crashes" (review #7)
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout or ""
     entries = []
     for line in out.splitlines():
         try:
@@ -454,11 +496,16 @@ def read_publish_log(path: Path) -> list[str]:
         return []
 
 
-def read_tracks(db, since: datetime) -> dict[str, list[dict[str, Any]]]:
-    rows = db._query(
+def read_tracks(db, since: datetime) -> dict[str, list[dict[str, Any]]] | None:
+    """Saved tracks by station, or None if the read failed. A failed read used
+    to look like "nothing saved", so a DB stall recorded every play as lost
+    (141 and 458 false misses on 2026-11-22)."""
+    rows = db.query_checked(
         """SELECT station_slug, shazam_key, artist, title, recognized_at
            FROM tracks WHERE recognized_at >= %s ORDER BY recognized_at""",
         [iso(since - timedelta(seconds=SAVE_MATCH_BEFORE + CONTEXT_SECONDS))])
+    if rows is None:
+        return None
     out: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         out.setdefault(r["station_slug"], []).append(r)
@@ -548,7 +595,17 @@ def main() -> int:
     slugs = [s["slug"] for s in STATIONS_CONFIG]
     db = SupabaseDB()
     since = scan_start(since, open_incident_starts(db), now)
-    rows = detect_all(gather(db, since, slugs), since, now)
+    inputs = gather(db, since, slugs)
+    if inputs["tracks"] is None:
+        # Unknown is not "nothing saved": record nothing, the next hourly run retries.
+        print(json.dumps({"event": "ops_skipped", "reason": "tracks read failed"}), flush=True)
+        db.close()
+        return 1
+    rows = detect_all(inputs, since, now)
+    existing_gaps = db._query(
+        """SELECT id, source, started_at, ended_at FROM system_events
+           WHERE event_type = 'saving_gap' AND started_at >= %s""", [iso(since)])
+    stale = stale_saving_gaps(existing_gaps or [], rows, inputs["recognitions"], since)
 
     if args.dry_run:
         for r in rows:
@@ -557,12 +614,16 @@ def main() -> int:
         n_days = sum(1 for r in rows if r["event_type"] == DAY_TYPE)
         print(json.dumps({"event": "ops_dry_run", "since": iso(since), "now": iso(now),
                           "incidents": len(rows) - n_days, "day_rows": n_days}), flush=True)
+        for r in stale:
+            print(json.dumps({"would_retract": {"id": r["id"], "source": r["source"],
+                                                "started_at": iso(parse_ts(r["started_at"]))}}), flush=True)
         if args.emit:
             Path(args.emit).write_text(json.dumps(rows, ensure_ascii=False, indent=1))
         db.close()
         return 0
 
     counts = record(db, rows)
+    counts["retracted"] = retract(db, stale)
     print(json.dumps({"event": "ops_recorded", "since": iso(since), **counts}), flush=True)
     db.close()
     return 0

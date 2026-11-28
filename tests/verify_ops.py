@@ -429,8 +429,158 @@ def test_wiring() -> None:
           isinstance(om.ops_payload(day_rows_for(days, now), STATIONS, now), dict))
 
 
+def test_round3() -> None:
+    """2026-11-28: review #7 (unreadable journal read as ok), #8 (saving_gap
+    never retracted), and a rounded 100% beside yellow days."""
+    now = T("2026-11-11T12:00")
+    since = om.local_day_bounds("2026-11-10")[0]
+
+    # #7 a journal that cannot be read is unknown, not ok
+    class Boom:
+        returncode = 1
+        stdout = ""
+    real_run = mon.subprocess.run
+    try:
+        mon.subprocess.run = lambda *a, **k: Boom()
+        check("#7 journalctl exit != 0 -> None (unreadable), not []",
+              mon.read_collector_journal(since) is None)
+        def raise_os(*a, **k):
+            raise OSError("no journalctl")
+        mon.subprocess.run = raise_os
+        check("#7 journalctl missing -> None", mon.read_collector_journal(since) is None)
+    finally:
+        mon.subprocess.run = real_run
+    blind = mon.detect_all({**base_inputs(now), "collector": None}, since, now)
+    days = [r for r in blind if r["event_type"] == om.DAY_TYPE]
+    check("#7 day rows record collector_read=false when the journal was unreadable",
+          days and all(json.loads(r["description"]).get("collector_read") is False for r in days))
+    ops = om.build_ops(blind, STATIONS, now)
+    col = [s for s in ops["stages"] if s["id"] == "collector"][0]
+    check("#7 collector stage: unread days are gray, not green",
+          all(d["status"] == "unknown" for d in col["days"]), str([d["status"] for d in col["days"]]))
+    check("#7 collector stage is not ok / 100% when nothing was read",
+          col["status"] != "ok" and col["uptime_pct"] is None, f"{col['status']} {col['uptime_pct']}")
+    seen = mon.detect_all(base_inputs(now), since, now)
+    check("#7 a readable journal still records collector_read=true",
+          all(json.loads(r["description"]).get("collector_read") is True
+              for r in seen if r["event_type"] == om.DAY_TYPE))
+    legacy = om.build_ops(day_rows_for(["2026-11-10", "2026-11-11"], now), STATIONS, now)
+    lcol = [s for s in legacy["stages"] if s["id"] == "collector"][0]
+    check("#7 old day rows without the key still count as observed",
+          any(d["status"] == "ok" for d in lcol["days"]))
+
+    # #8 a saving_gap whose plays were saved later is retracted
+    gap_start = T("2026-11-09T12:00")
+    scan = om.local_day_bounds("2026-11-09")[0]
+    existing = [{"id": 7, "source": "galil", "started_at": mon.iso(gap_start),
+                 "ended_at": mon.iso(T("2026-11-09T12:12"))}]
+    inp = base_inputs(now)
+    saved_later = [{"shazam_key": f"g{k}", "artist": "A", "title": f"g{k}",
+                    "recognized_at": mon.iso(T(t))}
+                   for k, t in enumerate(["2026-11-09T12:00", "2026-11-09T12:04",
+                                          "2026-11-09T12:08", "2026-11-09T12:12"])]
+    healed = {**inp, "tracks": {**inp["tracks"], "galil": inp["tracks"]["galil"] + saved_later}}
+    rows_now = mon.detect_all(healed, scan, now)
+    check("#8 (setup) the healed data no longer yields the galil gap",
+          not [r for r in rows_now if r["event_type"] == "saving_gap" and r["source"] == "galil"])
+    stale = mon.stale_saving_gaps(existing, rows_now, healed["recognitions"], scan)
+    check("#8 saved-later gap is marked for retraction", [r["id"] for r in stale] == [7], str(stale))
+    still = mon.detect_all(inp, scan, now)
+    check("#8 a gap that is still detected is kept",
+          mon.stale_saving_gaps(existing, still, inp["recognitions"], scan) == [])
+    no_logs = {**healed["recognitions"], "galil": []}
+    check("#8 no evidence left (log rotated) -> never retracted",
+          mon.stale_saving_gaps(existing, rows_now, no_logs, scan) == [])
+    check("#8 a gap starting before the scan is left alone",
+          mon.stale_saving_gaps(existing, rows_now, healed["recognitions"],
+                                gap_start + timedelta(minutes=1)) == [])
+
+    class RetractDB:
+        def __init__(self):
+            self.calls = []
+
+        def _execute(self, sql, params):
+            self.calls.append((sql, params))
+            return 1
+    rdb = RetractDB()
+    n = mon.retract(rdb, stale)
+    sql, params = rdb.calls[0]
+    check("#8 retract relabels only saving_gap rows, by id",
+          n == 1 and "event_type = 'saving_gap'" in sql and params[0] == om.RETRACTED_TYPE
+          and params[1] == 7, str(rdb.calls))
+    dbsrc = (REPO / "scripts" / "supabase_db.py").read_text()
+    body = dbsrc.split("def get_recent_events", 1)[1].split("\n    def ", 1)[0]
+    check("#8 legacy event list hides retracted rows too", "RETRACTED_TYPE" in body)
+    check("#8 retracted rows are not ops rows (ignored by build_ops)",
+          om.RETRACTED_TYPE not in om.OPS_EVENT_TYPES)
+
+    # A failed tracks read (DB stalled) made every play look unsaved: 141 / 458
+    # "missed" plays on 2026-11-22 whose tracks were in fact written on time.
+    class FailDB:
+        def query_checked(self, sql, params=None):
+            return None
+    check("failed tracks read -> None, never {} (no false saving gaps)",
+          mon.read_tracks(FailDB(), since) is None)
+
+    class OkDB:
+        def query_checked(self, sql, params=None):
+            return [{"station_slug": "galil", "shazam_key": "k", "artist": "A", "title": "t",
+                     "recognized_at": "2026-11-10T10:00:00Z"}]
+    check("tracks read still groups rows by station", list(mon.read_tracks(OkDB(), since)) == ["galil"])
+
+    import supabase_db as sdb_mod
+
+    class MainDB:
+        writes = 0
+
+        def __init__(self):
+            pass
+
+        def _query(self, sql, params=None):
+            return []
+
+        def query_checked(self, sql, params=None):
+            return None
+
+        def _execute(self, *a):
+            MainDB.writes += 1
+
+        def record_system_event(self, *a, **k):
+            MainDB.writes += 1
+
+        def close(self):
+            pass
+    real_db, real_argv = sdb_mod.SupabaseDB, sys.argv
+    real_reader = mon.read_collector_journal
+    try:
+        sdb_mod.SupabaseDB = MainDB
+        sys.argv = ["ops_monitor.py"]
+        mon.read_collector_journal = lambda since: []
+        rc = mon.main()
+    finally:
+        sdb_mod.SupabaseDB, sys.argv = real_db, real_argv
+        mon.read_collector_journal = real_reader
+    check("main() writes nothing and exits non-zero when tracks cannot be read",
+          rc != 0 and MainDB.writes == 0, f"rc={rc} writes={MainDB.writes}")
+
+    # a 1-minute outage in 7 days must not print as 100%
+    days7 = om.local_days(now, 7)
+    one_min = day_rows_for(days7, now) + [{
+        "event_type": "collector_down", "source": "collector",
+        "started_at": mon.iso(T("2026-11-10T09:00")), "ended_at": mon.iso(T("2026-11-10T09:01")),
+        "description": "{}"}]
+    c = [s for s in om.build_ops(one_min, STATIONS, now)["stages"] if s["id"] == "collector"][0]
+    check("1 lost minute in a week reads below 100% (not a rounded 100)",
+          c["uptime_pct"] is not None and c["uptime_pct"] < 100, str(c["uptime_pct"]))
+    check("...as 99.9, not lower", c["uptime_pct"] == 99.9, str(c["uptime_pct"]))
+    clean = [s for s in om.build_ops(day_rows_for(days7, now), STATIONS, now)["stages"]
+             if s["id"] == "collector"][0]
+    check("no loss still reads exactly 100", clean["uptime_pct"] == 100.0, str(clean["uptime_pct"]))
+
+
 def main() -> None:
     test_reboot()
+    test_round3()
     rows = test_detector()
     test_record(rows)
     test_builder(rows)
