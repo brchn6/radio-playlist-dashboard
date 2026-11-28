@@ -47,6 +47,10 @@ RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "36500"))
 # Scales linearly with the poll interval (e.g. ~6h at a 30s poll).
 CLEANUP_INTERVAL = int(os.environ.get("CLEANUP_INTERVAL", "720"))
 DEDUPE_WINDOW_MINUTES = int(os.environ.get("DEDUPE_WINDOW_MINUTES", "30"))
+# A proxy keeps serving its LAST result when capture fails (galil's stream
+# 404'd for 16 h on 2026-11-27/28 and the collector called it "playing").
+# Proxies recognize every 60 s; a result older than this is not current.
+STALE_RESULT_SECONDS = int(os.environ.get("STALE_RESULT_SECONDS", "600"))
 
 running = True
 
@@ -193,6 +197,15 @@ def extract_track(state: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     if not result.get("found"):
         return None
+    heard = result.get("recognized_at")
+    if heard:
+        try:
+            age = (datetime.now(timezone.utc)
+                   - datetime.fromisoformat(str(heard).replace("Z", "+00:00"))).total_seconds()
+        except ValueError:
+            age = 0
+        if age > STALE_RESULT_SECONDS:
+            return None   # station not currently heard: a stale result is no track
     return {
         "artist": (result.get("artist") or "").strip(),
         "title": (result.get("title") or "").strip(),

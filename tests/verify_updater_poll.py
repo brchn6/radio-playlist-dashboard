@@ -146,7 +146,28 @@ def test_retention_default() -> None:
           "RETENTION_DAYS defaults to 36500 like deploy/systemd/radio-updater.service")
 
 
+def test_stale_result() -> None:
+    """2026-11-28: galil's stream 404'd for 16 h; the proxy kept serving its
+    last good result, so the collector treated a dead station as playing and
+    printed new_track for the same song every poll."""
+    print("6. stale proxy result")
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+
+    def state(ago_s):
+        ts = (now - timedelta(seconds=ago_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"last_result": {"found": True, "artist": "Meir Ariel", "title": "T",
+                                "shazam_key": "1", "recognized_at": ts}}
+    check(updater.extract_track(state(90)) is not None, "a 90 s old result is a track")
+    check(updater.extract_track(state(updater.STALE_RESULT_SECONDS + 60)) is None,
+          "a result older than STALE_RESULT_SECONDS is no track (station not heard)")
+    check(updater.STALE_RESULT_SECONDS <= 900, f"stale limit {updater.STALE_RESULT_SECONDS}s <= 15 min")
+    no_ts = {"last_result": {"found": True, "artist": "A", "title": "T"}}
+    check(updater.extract_track(no_ts) is not None, "a result without a timestamp is still accepted")
+
+
 if __name__ == "__main__":
+    test_stale_result()
     test_loop()
     test_async_returns()
     test_retention_default()
