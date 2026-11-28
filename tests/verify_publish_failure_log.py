@@ -115,7 +115,53 @@ def test_bounded() -> None:
     check(len(lines) == 2, f"exactly 2 log lines per failure (got {len(lines)})")
 
 
+def test_single_publisher() -> None:
+    """Two publishers existed (crontab */5 publish.py + the collector's own),
+    so generate runs could overlap and race on the mirror and docs/data."""
+    print("4. only one publish at a time")
+    import tempfile
+    import threading
+    import time
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow(args, **kw):
+        calls.append(1)
+        started.set()
+        release.wait(5)
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="x")
+
+    real_run, real_lock = publish.subprocess.run, publish.LOCK_FILE
+    publish.LOCK_FILE = Path(tempfile.mkdtemp()) / ".publish.lock"
+    publish.subprocess.run = slow
+    try:
+        t = threading.Thread(target=lambda: publish.generate_and_publish(), daemon=True)
+        t.start()
+        started.wait(5)
+        buf = io.StringIO()
+        t0 = time.monotonic()
+        with contextlib.redirect_stdout(buf):
+            out = publish.generate_and_publish()
+        dt = time.monotonic() - t0
+        release.set()
+        t.join(5)
+        lines = buf.getvalue().splitlines()
+        check(len(calls) == 1, f"second run did not start generate (calls={len(calls)})")
+        check(dt < 1 and out == {"changed": 0, "uploaded": 0, "bytes": 0}, f"second run skipped at once ({dt:.2f}s)")
+        check(ops_monitor.parse_publish_runs(lines) == [], f"a skip is not a failed run for ops ({lines})")
+        calls.clear()
+        release.set()
+        with contextlib.redirect_stdout(io.StringIO()):
+            publish.generate_and_publish()
+        check(len(calls) == 1, "lock released: the next run proceeds")
+    finally:
+        release.set()
+        publish.subprocess.run, publish.LOCK_FILE = real_run, real_lock
+
+
 if __name__ == "__main__":
+    test_single_publisher()
     test_nonzero_exit()
     test_timeout()
     test_bounded()

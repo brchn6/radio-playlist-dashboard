@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import subprocess
@@ -21,6 +22,9 @@ from supabase_client import upload_json, public_url  # noqa: E402
 DATA_DIR = PROJECT_ROOT / "docs" / "data"
 STATE_FILE = PROJECT_ROOT / "site-data" / ".publish-state.json"
 MANIFEST_NAME = "manifest.json"
+# Two publishers exist (crontab */5 publish.py and the collector's own); an
+# overlap would race on the track mirror and docs/data. One at a time.
+LOCK_FILE = PROJECT_ROOT / "data" / ".publish.lock"
 
 
 def sha(payload: bytes) -> str:
@@ -89,6 +93,23 @@ def _output_tail(*streams: str | bytes | None) -> str:
 def generate_and_publish(
     force: bool = False, dry_run: bool = False, local: bool = False
 ) -> dict[str, int]:
+    """Regenerate aggregates and upload changed files, unless another
+    publish holds the lock (then skip: the running one covers this cycle)."""
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock = LOCK_FILE.open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        print("[publish] skipped: another publish is running", flush=True)
+        return {"changed": 0, "uploaded": 0, "bytes": 0}
+    try:
+        return _generate_and_publish(force, dry_run, local)
+    finally:
+        lock.close()   # closing releases the flock
+
+
+def _generate_and_publish(force: bool, dry_run: bool, local: bool) -> dict[str, int]:
     """Regenerate aggregates and upload changed files."""
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     gen_script = str(PROJECT_ROOT / "scripts" / "generate_data.py")
