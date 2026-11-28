@@ -17,10 +17,12 @@ Reliability: if a Supabase write fails, the row goes into a local retry queue
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -38,7 +40,9 @@ RETRY_QUEUE_PATH = PROJECT_ROOT / "data" / "retry_queue.jsonl"
 
 # ── defaults ───────────────────────────────────────────────────────────
 DEFAULT_INTERVAL = 20
-RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "45"))
+# Matches deploy/systemd/radio-updater.service. The old default (45) would
+# delete every play older than 45 days on a manual run without the env var.
+RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", "36500"))
 # Every 4h at the default 20s poll: CLEANUP_INTERVAL 720 x DEFAULT_INTERVAL 20s = 14,400s.
 # Scales linearly with the poll interval (e.g. ~6h at a 30s poll).
 CLEANUP_INTERVAL = int(os.environ.get("CLEANUP_INTERVAL", "720"))
@@ -138,6 +142,32 @@ def publish() -> None:
         generate_and_publish()
     except Exception as exc:  # noqa: BLE001
         print(f"[updater] publish failed (data is safe in Postgres): {exc}", flush=True)
+
+
+_publish_thread: threading.Thread | None = None
+
+
+def publish_async() -> bool:
+    """Start publish() in a background thread unless one is already running.
+
+    Publishing used to run inline in the poll loop. It takes ~2 min, so each
+    station was polled every ~140 s while proxies replace their result every
+    60 s: a play recognized once was overwritten unseen (1-5% of plays lost).
+    publish() uses its own subprocess + HTTP uploads, never the loop's DB
+    connection, so it is safe off-thread. Returns True if a run was started.
+    """
+    global _publish_thread
+    if _publish_thread is not None and _publish_thread.is_alive():
+        return False
+    _publish_thread = threading.Thread(target=publish, name="publish", daemon=True)
+    _publish_thread.start()
+    return True
+
+
+def wait_for_publish(timeout: float | None = None) -> None:
+    """Block until the running publish (if any) ends."""
+    if _publish_thread is not None:
+        _publish_thread.join(timeout)
 
 
 # ── proxy polling ──────────────────────────────────────────────────────
@@ -301,17 +331,18 @@ def main() -> None:
                     "title": track["title"],
                 }), flush=True)
 
-        # ── Regenerate + publish the aggregates ──
-        publish()
+        # ── Regenerate + publish the aggregates (off the poll loop) ──
+        publish_async()
 
         # ── Periodic cleanup ──
         if iteration % CLEANUP_INTERVAL == 0:
             deleted = db.cleanup_old_tracks(days=RETENTION_DAYS)
             if deleted:
                 print(json.dumps({"event": "cleanup", "deleted": deleted}), flush=True)
-                publish()
+                publish_async()   # skipped if one is running; the next cycle covers it
 
         if args.once:
+            wait_for_publish()
             break
 
         elapsed = time.time() - loop_start
@@ -328,5 +359,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    import argparse
     main()

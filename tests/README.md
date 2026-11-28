@@ -39,6 +39,7 @@ node tests/verify_tooltips.js                   # "?" bubbles stay hidden until 
 .venv/bin/python tests/verify_publish_failure_log.py  # failed generate run logs the real error
 .venv/bin/python tests/verify_mirror_sync.py     # local track mirror never silently loses rows
 .venv/bin/python tests/verify_mirror_stats.py    # headline numbers from the mirror == the SQL they replaced
+.venv/bin/python tests/verify_updater_poll.py    # publishing never stalls proxy polling
 
 # proxy engine (lower-level interpreters, see notes in each file)
 .venv/bin/python tests/verify_proxy_healing.py          # frozen proxy is detected + healed
@@ -66,6 +67,7 @@ node tests/verify_tooltips.js && \
 .venv/bin/python tests/verify_publish_failure_log.py && \
 .venv/bin/python tests/verify_mirror_sync.py && \
 .venv/bin/python tests/verify_mirror_stats.py && \
+.venv/bin/python tests/verify_updater_poll.py && \
 .venv/bin/python tests/verify_proxy_healing.py && \
 shazamio/.venv/bin/python tests/verify_capture_timeout.py --live && \
 echo "ALL SUITES PASSED"
@@ -123,6 +125,7 @@ diff -q /tmp/live.html /tmp/committed.html && echo "live == main"
 | `verify_publish_failure_log.py` | A failed `generate_data.py` run (non-zero exit or the 300 s timeout) writes the end of its stdout + stderr into a bounded `detail` field on the `publish_generate_failed` JSON line, so the DB error behind 'track_flags read failed' is visible in `logs/updater.log`; the text failure lines are unchanged and `ops_monitor.parse_publish_runs` still counts one failed run each. |
 | `verify_mirror_sync.py` | `sync_mirror` re-reads a 2 h overlap so a late-saved play is not skipped, a periodic id reconcile (every 6 h) recovers anything later, a failed id read drops nothing and is retried, repeated syncs never duplicate lines, and the state file keeps `last_prune` / `last_reconcile` (it used to be overwritten every cycle, so prune re-read the full mirror each run). Fake DB, temp mirror. |
 | `verify_mirror_stats.py` | The headline stats, 45-day counts by date, now-playing per station and the cross-station ranking are computed from the mirror and reproduce the SQL they replaced: case-folded distinct counts with NULLs skipped, UTC dates, MAX(id) per station, exact-text groups ranked by stations then plays with stable tie order. Checked once against live SQL on 2026-11-28: identical except the order of tied cross-station rows. |
+| `verify_updater_poll.py` | Runs the real `updater.main()` with fake proxies and a slow fake publish: polling keeps its interval while a publish runs, only one publish runs at a time and the next starts when it ends, `publish_async()` returns at once, and `RETENTION_DAYS` defaults to 36500 like the service. Before, the inline publish (~2 min) stretched polls to ~140 s against proxies that replace their result every 60 s, losing 1-5% of plays. |
 | `verify_capture_timeout.py` | A stalled stream (accepts the connection, then goes silent) cannot freeze a station loop: ffmpeg gives up on its own via `-rw_timeout`; if it will not, the Python `CAPTURE_TIMEOUT` kills it; a cancelled capture leaves no orphan ffmpeg; and a healthy stream still captures exactly the expected WAV. This is the bug that cost radio-darom 5h19m of airtime on 2026-09-15. |
 | `verify_proxy_healing.py` | `_loop_verdict()` tells frozen from mid-backoff from never-started; a genuinely frozen proxy (bounds disabled, stalled stream) is reported stale even though its HTTP server answers; `start_one()` restarts it (not `already_running`), the restart is bounded by the cooldown, it is recorded as a **bounded outage** for the uptime panel, and a healthy proxy is left alone. |
 
