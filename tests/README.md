@@ -37,6 +37,7 @@ node tests/verify_tooltips.js                   # "?" bubbles stay hidden until 
 .venv/bin/python tests/verify_ops.py            # ops detector + uptime.json ops block
 .venv/bin/python tests/verify_db_recovery.py    # dropped DB connection cannot crash the collector
 .venv/bin/python tests/verify_publish_failure_log.py  # failed generate run logs the real error
+.venv/bin/python tests/verify_mirror_sync.py     # local track mirror never silently loses rows
 
 # proxy engine (lower-level interpreters, see notes in each file)
 .venv/bin/python tests/verify_proxy_healing.py          # frozen proxy is detected + healed
@@ -62,6 +63,7 @@ node tests/verify_tooltips.js && \
 .venv/bin/python tests/verify_ops.py && \
 .venv/bin/python tests/verify_db_recovery.py && \
 .venv/bin/python tests/verify_publish_failure_log.py && \
+.venv/bin/python tests/verify_mirror_sync.py && \
 .venv/bin/python tests/verify_proxy_healing.py && \
 shazamio/.venv/bin/python tests/verify_capture_timeout.py --live && \
 echo "ALL SUITES PASSED"
@@ -117,6 +119,7 @@ diff -q /tmp/live.html /tmp/committed.html && echo "live == main"
 | `verify_ops.py` | The ops detector and `uptime.json.ops`: a reboot is not a station outage (stale pid file / thread id / another station's proxy), a heartbeat gap becomes a listening incident, incidents are bounded and idempotent, a single dark station is visible (the old any-station metric hid it), public text has no hostnames or paths. 39 checks. |
 | `verify_db_recovery.py` | A DB connection that drops mid-statement (SSL SYSCALL EOF) makes `_execute` return None and `insert_tracks_bulk` return 0 instead of raising, the next write reconnects, and a failure on a live connection (statement timeout) still rolls back. Before the fix, rollback on the closed connection raised `InterfaceError` and crashed the collector 5 times in Nov 2026. Fake connections, never touches the real DB. |
 | `verify_publish_failure_log.py` | A failed `generate_data.py` run (non-zero exit or the 300 s timeout) writes the end of its stdout + stderr into a bounded `detail` field on the `publish_generate_failed` JSON line, so the DB error behind 'track_flags read failed' is visible in `logs/updater.log`; the text failure lines are unchanged and `ops_monitor.parse_publish_runs` still counts one failed run each. |
+| `verify_mirror_sync.py` | `sync_mirror` re-reads a 2 h overlap so a late-saved play is not skipped, a periodic id reconcile (every 6 h) recovers anything later, a failed id read drops nothing and is retried, repeated syncs never duplicate lines, and the state file keeps `last_prune` / `last_reconcile` (it used to be overwritten every cycle, so prune re-read the full mirror each run). Fake DB, temp mirror. |
 | `verify_capture_timeout.py` | A stalled stream (accepts the connection, then goes silent) cannot freeze a station loop: ffmpeg gives up on its own via `-rw_timeout`; if it will not, the Python `CAPTURE_TIMEOUT` kills it; a cancelled capture leaves no orphan ffmpeg; and a healthy stream still captures exactly the expected WAV. This is the bug that cost radio-darom 5h19m of airtime on 2026-09-15. |
 | `verify_proxy_healing.py` | `_loop_verdict()` tells frozen from mid-backoff from never-started; a genuinely frozen proxy (bounds disabled, stalled stream) is reported stale even though its HTTP server answers; `start_one()` restarts it (not `already_running`), the restart is bounded by the cooldown, it is recorded as a **bounded outage** for the uptime panel, and a healthy proxy is left alone. |
 

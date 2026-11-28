@@ -436,6 +436,38 @@ class SupabaseDB:
         params.append(limit)
         return self._query(sql, params)
 
+    def get_track_ids(self) -> list[int] | None:
+        """Every track id (index-only scan, ~2 MB). None on a failed read.
+
+        Used by the mirror's periodic reconcile; None (not []) so a failed
+        read can never be mistaken for an empty table.
+        """
+        if not self.connected():
+            return None
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT id FROM tracks")
+                return [r[0] for r in cur.fetchall()]
+        except Exception as exc:
+            print(f"[supabase_db] get_track_ids failed: {exc}", flush=True)
+            self._rollback_quietly()
+            return None
+
+    def get_tracks_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
+        """Full rows (same shape as get_history_since) for the given ids."""
+        out: list[dict[str, Any]] = []
+        ids = list(ids)
+        for i in range(0, len(ids), 1000):
+            out.extend(self._query(
+                """SELECT t.*, s.slug as station_slug, s.name as station_name,
+                          s.color as station_color
+                   FROM tracks t
+                   JOIN stations s ON s.id = t.station_id
+                   WHERE t.id = ANY(%s)""",
+                [ids[i:i + 1000]],
+            ))
+        return out
+
     def get_cross_station_tracks(
         self, min_stations: int = 2, limit: int = 30,
     ) -> list[dict[str, Any]]:

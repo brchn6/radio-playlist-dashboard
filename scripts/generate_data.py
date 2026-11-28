@@ -94,6 +94,13 @@ OUTAGE_TYPES = ("outage_start", "proxy_crash", "collector_crash", "connection_is
 MIRROR_PATH = PROJECT_ROOT / "data" / "tracks_mirror.jsonl"
 MIRROR_STATE_PATH = PROJECT_ROOT / "data" / "mirror_state.json"
 MIRROR_BACKUP_SUFFIX = ".bak"
+# The delta re-reads this far behind the newest mirror row. Stations save at
+# different speeds (insert lag up to ~30 min seen), so `recognized_at > newest`
+# alone skipped late rows forever (508 of 294,850 by 2026-11-27). Ids dedupe.
+MIRROR_OVERLAP_SECONDS = 2 * 3600
+# Safety net for anything later than the overlap (e.g. a retry-queue flush
+# after a DB outage): compare id sets with the DB and fetch what is missing.
+MIRROR_RECONCILE_HOURS = 6
 
 
 def load_mirror() -> list[dict[str, Any]]:
@@ -135,11 +142,18 @@ def read_mirror_state() -> dict[str, Any]:
         return {}
 
 
-def write_mirror_state(last_ts: str, count: int) -> None:
+def write_mirror_state(last_ts: str, count: int, **extra: Any) -> None:
+    """Update last_ts/count (and any extra keys), KEEPING the other keys.
+
+    It used to replace the whole file, which dropped prune_mirror's
+    `last_prune` every cycle, so the "once per 6 h" prune re-read the full
+    mirror on every run.
+    """
+    state = read_mirror_state()
+    state.update({"last_ts": last_ts, "count": count, **extra})
     try:
         MIRROR_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MIRROR_STATE_PATH.write_text(
-            json.dumps({"last_ts": last_ts, "count": count}), "utf-8")
+        MIRROR_STATE_PATH.write_text(json.dumps(state), "utf-8")
     except OSError as exc:
         print(f"[mirror] could not save state: {exc}", flush=True)
 
@@ -219,6 +233,21 @@ def track_order_key(t: dict[str, Any]) -> tuple[str, int]:
     return t.get("recognized_at", ""), t.get("id") or 0
 
 
+def _iso_minus(ts: str, seconds: int) -> str:
+    """'YYYY-MM-DDTHH:MM:SSZ' minus N seconds, same format (falls back to ts)."""
+    dt = parse_utc(ts)
+    if dt is None:
+        return ts
+    return (dt - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _reconcile_due(state: dict[str, Any]) -> bool:
+    last = parse_utc(state.get("last_reconcile") or "")
+    if last is None:
+        return True
+    return datetime.now(timezone.utc) - last >= timedelta(hours=MIRROR_RECONCILE_HOURS)
+
+
 def sync_mirror(db: SupabaseDB, retention_days: int = 36500) -> list[dict[str, Any]]:
     """Return the full track list, fetching only the delta from Postgres.
 
@@ -235,9 +264,22 @@ def sync_mirror(db: SupabaseDB, retention_days: int = 36500) -> list[dict[str, A
         state = read_mirror_state()
         last_ts = state.get("last_ts") or newest
         last_ts = max(last_ts, newest)
-        delta = db.get_history_since(last_ts)
+        since = _iso_minus(last_ts, MIRROR_OVERLAP_SECONDS)
+        delta = db.get_history_since(since)
         known_ids = {t.get("id") for t in local}
         fresh = [t for t in delta if t.get("id") not in known_ids]
+        extra: dict[str, Any] = {}
+        if _reconcile_due(state):
+            db_ids = db.get_track_ids()
+            if db_ids is not None:
+                have = known_ids | {t.get("id") for t in fresh}
+                missing = [i for i in db_ids if i not in have]
+                if missing:
+                    recovered = db.get_tracks_by_ids(missing)
+                    fresh.extend(recovered)
+                    print(f"[mirror] reconcile: recovered {len(recovered)} of "
+                          f"{len(missing)} rows missing from the mirror", flush=True)
+                extra["last_reconcile"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if fresh:
             append_mirror(fresh)
             local.extend(fresh)
@@ -249,7 +291,7 @@ def sync_mirror(db: SupabaseDB, retention_days: int = 36500) -> list[dict[str, A
         # delta used to return the raw mirror-file order here.)
         local.sort(key=track_order_key, reverse=True)
         newest = max((t["recognized_at"] for t in local if t.get("recognized_at")), default="")
-        write_mirror_state(newest, len(local))
+        write_mirror_state(newest, len(local), **extra)
         return local
 
     # First run (or mirror wiped): one-time full pull, then incremental forever.
