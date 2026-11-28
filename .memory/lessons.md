@@ -537,3 +537,18 @@ zero-warning posture. Same reasoning applies to any generated class name.
 **What went wrong:** `_execute` caught a dropped-connection error and called `self._conn.rollback()`, which raised `InterfaceError: connection already closed` from inside the except block. The "never raises" wrapper raised, and the collector crashed 5 times.
 **Correct approach:** cleanup in an error path checks the state it needs (`conn.closed`) and is itself wrapped so it cannot raise. Find the real traceback in `logs/updater.log` (stdout/stderr go there, not to the journal) before guessing.
 **Files/commands involved:** `scripts/supabase_db.py::_rollback_quietly`, `tests/verify_db_recovery.py`.
+
+## 2026-11-28 - An empty result from a failed read is not data
+
+**What went wrong:** `SupabaseDB._query` returns `[]` on failure. ops_monitor read "no saved tracks" during DB stalls and recorded 88 false saving incidents (one with 458 "missed" plays); journalctl failing read as "no crashes"; `get_track_flags` already got this right (None on failure).
+**Correct approach:** any read whose emptiness is itself a finding uses `query_checked` (None on failure) and the caller records nothing on None. Treat `[]` from `_query` as "unknown" unless empty is harmless.
+**Files/commands involved:** `scripts/supabase_db.py::query_checked`, `scripts/ops_monitor.py::read_tracks`, `read_collector_journal`.
+
+## 2026-11-28 - Blocking work inside a poll loop loses data silently
+
+**What went wrong:** `publish()` (~2 min) ran inline in the 20 s poll loop, so proxies (60 s result lifetime) were read every ~140 s and single-recognition plays vanished; the cause was mis-noted as "polls only the latest result". Measure the loop period from the log before blaming the source.
+**Correct approach:** keep the poll loop free of slow work (`publish_async`), and test the loop cadence with a slow fake (`tests/verify_updater_poll.py`).
+
+## 2026-11-28 - The working tree is live
+
+The collector runs `generate_data.py` and cron runs `publish.py` / ops timer runs `ops_monitor.py` straight from this checkout, so an edit there is in production on the next cycle, before commit. Only `updater.py` (long-running) needs a restart. Make changes test-first and complete before saving the file, or work in `.worktrees/`.

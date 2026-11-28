@@ -209,6 +209,33 @@ The `track_flags` table in Supabase is the single source of truth for which (art
 
 Flag in batches, not one at a time: a flag-set change forces clusters and the transition map to rebuild immediately. History day shards never carry the flag (the page derives the chip from `jingles.json`), so flagging does not re-upload them. `scripts/playlist_explorer.py` reads the same table.
 
+### ⚡ Reliability and load (2026-11-28)
+
+What changed, why, and how to check it. Every item has a test in `tests/` (see `tests/README.md`).
+
+| Behaviour | Where | Check |
+|---|---|---|
+| A dropped DB connection never crashes the collector (rollback on a closed connection used to raise) | `supabase_db._rollback_quietly` | `.venv/bin/python tests/verify_db_recovery.py` |
+| The mirror never loses late-saved plays: 2 h overlap on every delta plus an id reconcile every 6 h (509 missing rows recovered on 2026-11-28) | `generate_data.sync_mirror` | `.venv/bin/python tests/verify_mirror_sync.py` |
+| Headline stats, counts by date, now playing and cross-station come from the mirror, not full-table SQL every cycle (DB time 46 s -> 5 s per 6 min) | `generate_data.stats_from_tracks` and siblings | `.venv/bin/python tests/verify_mirror_stats.py` |
+| Publishing runs off the poll loop, so stations are polled every 20 s (was ~140 s, losing plays recognized once) | `updater.publish_async` | `.venv/bin/python tests/verify_updater_poll.py` |
+| A proxy result older than 10 min is "nothing heard", not the last song still playing | `updater.STALE_RESULT_SECONDS` | same test |
+| One publish at a time (crontab and the collector both publish); a failed publish logs the real error in `detail` | `publish.LOCK_FILE`, `publish._output_tail` | `.venv/bin/python tests/verify_publish_failure_log.py` |
+| Ops never turns a failed read into an incident; stale `saving_gap` rows are relabelled `saving_gap_retracted` | `ops_monitor.read_tracks`, `stale_saving_gaps` | `.venv/bin/python tests/verify_ops.py` |
+
+Live checks:
+
+```bash
+# Mirror matches the DB (state count == DB count), reconcile time recorded
+cat data/mirror_state.json
+
+# Publish outcomes; a failure line now carries "detail" with the cause
+grep -a -E '"published"|publish_generate_failed' logs/updater.log | tail -5
+
+# Saved share of plays per station over the 7-day ops window (published data)
+python3 -c "import json;d=json.load(open('docs/data/uptime.json'));print({k:v['saved_pct'] for k,v in d['ops']['stations'].items()})"
+```
+
 ### 🩺 Operations: glitch detection and the daily digest
 
 The old uptime number counted a 5-minute window as "up" if any station logged a song, so it read ~100% while single stations, the host or the collector failed. `scripts/ops_monitor.py` is now the single detector: it reads the raw signals (proxy log heartbeats and capture failures, the collector's systemd journal, host boot times, `logs/publish.log`, tracks recognized vs saved) and records bounded, idempotent incidents in Supabase `system_events` (types `host_down`, `listening_gap`, `saving_gap`, `collector_down`, `publish_failed`, `ops_station_day`; documented in `scripts/ops_model.py`). `generate_data.py` reads only the DB and publishes them as `uptime.json.ops`, which `deep:uptime` renders: a status per pipeline stage, a 7-day strip, listening and saved % per station, and a plain-language incident list. Public text never contains hostnames, paths or raw errors.

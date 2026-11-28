@@ -779,3 +779,18 @@ Of 879 `publish_generate_failed` (since Nov 12, rising from Nov 18): 664 are `tr
 `d9f1b498`: `publish_generate_failed` JSON line now carries `detail` (tail of generate stdout+stderr), test `tests/verify_publish_failure_log.py` (11 checks, red-checked). Live after the next `radio-updater` restart.
 
 Found while preparing step 2 (move cross/stats SQL onto the mirror): the mirror lacks 508 of 294,850 DB rows (0 extra), spread from 2026-09-14 to 2026-11-27. Cause: `sync_mirror` fetches `recognized_at > last_ts`; a row inserted late (insert lag up to 1803 s, median 48 s for the missing rows vs 38 s overall) whose recognized_at is older than a faster station's row already synced is skipped forever. Every mirror-based aggregate (top, history shards, transitions, clusters) is short those plays. Fix options: overlap window on the delta query (dedupe by id already exists) + one-time reconcile of missing ids. Waiting on Bar.
+
+## 2026-11-28 - Reliability pass: publish failures, mirror, lost plays, ops honesty
+
+Bar: "fix the mirror, continue to step 2, finish everything planned, make it better/faster/reliable". All committed on main (not pushed), each with a red-checked test; full suite green (Python 9 suites, JS 11 + theme, ui_audit 47/0/0). Collector restarted 3 times on Bar's go (last 2026-11-28T07:43Z).
+
+| Commit | Fix |
+|---|---|
+| `6d7fb085` | mirror: 2 h overlap + 6 h id reconcile; state file merge (prune had re-read the full mirror every cycle). Live reconcile recovered 509 rows; mirror == DB (295,921). |
+| `3c8fb52e` | stats/cross/current/count-by-date from the mirror (identical to SQL on live data except tied cross rows, now stable). DB time 46 s -> 5 s per 6 min. |
+| `5f9d35b0` | publish in a background thread: polls every 20 s (were ~140 s). Baseline saved 95.2% (Nov 27-28, 2,166/2,276). RETENTION_DAYS default 45 -> 36500. |
+| `c01fc962` | ops: unreadable journal = unknown (#7); failed tracks read aborts the run (it had created 88 false saving_gaps during DB stalls, e.g. galgalatz 141 / kol-hashfela 458 "missed"); stale gaps relabelled `saving_gap_retracted` (#8, 88 rows relabelled live); pct1 floors 99.99 -> 99.9 (backend + page). |
+| `0fc174c2` | collector ignores proxy results older than 10 min. |
+| `d6645fc6` | flock on data/.publish.lock: crontab `*/5 publish.py` and the collector never overlap. |
+
+Open, needs Bar: (1) **galil stream 404 since 2026-11-27 15:59Z** (radio.streamgates.net/stream/galil; host fine, mount gone; no official replacement URL found). (2) Remove the redundant crontab `*/5 publish.py`? (ops publishing stage reads logs/publish.log, so switch ops to updater.log first). (3) Push 15+ commits (page change `opsPct` reaches users only after Pages deploy). (4) Measure saved% for 24 h after 07:43Z with the same method as the baseline and compare to 95.2%. Still open from before: daily unclean reboots, digest channel, two tooltip primitives, "Chunky Monkey" flag.
