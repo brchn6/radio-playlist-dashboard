@@ -161,6 +161,10 @@ def test_single_publisher() -> None:
 
 
 if __name__ == "__main__":
+    # Never the real data/.publish.lock: while the live collector publishes it
+    # is held, and every run below would be skipped (seen 2026-11-30).
+    import tempfile
+    publish.LOCK_FILE = Path(tempfile.mkdtemp()) / ".publish.lock"
     test_single_publisher()
     test_nonzero_exit()
     test_timeout()
