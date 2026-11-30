@@ -209,19 +209,19 @@ The `track_flags` table in Supabase is the single source of truth for which (art
 
 Flag in batches, not one at a time: a flag-set change forces clusters and the transition map to rebuild immediately. History day shards never carry the flag (the page derives the chip from `jingles.json`), so flagging does not re-upload them. `scripts/playlist_explorer.py` reads the same table.
 
-### 🔎 Song lookup: "how many times was it played?" (2026-11-30)
+### 🔎 Song stats: "how many times was it played?" (2026-11-30)
 
-The first card on the Now tab. Type a song or artist and tap a result to see exact play counts for today (Israel time), the last 7 days, the last 30 days and all time, which stations played it today, when it last played, and a bar per day for 30 days.
+Tap any song name on the page (the Now cards, current and previous; top songs; cross-station; history) and a popup shows its exact play counts for today (Israel time), the last 7 days, the last 30 days and all time, which stations played it today, when it last played, and a bar per day for 30 days. A top-songs row opens the same popup, with a button for the old "show these plays in History" drill-down. A search box with the same card sits at the top of the Insights tab; the Now tab stays simple.
 
 - **Data:** `docs/data/songs.json`, written by `generate_data.build_song_index()` from every music play in the local mirror (jingles and ads excluded, same as top.json). It is refreshed with the slow aggregates (every 5 min) and covers every song played in the last 30 days (about 17,800 songs, 1.4 MB, 0.5 MB gzipped).
 - **Why not history search:** history search only filters what the browser has downloaded (the last 300 plays plus days loaded by hand), so it undercounts without saying so.
-- **Load:** the page fetches `songs.json` only when someone focuses or types in the box, never at startup or on a poll.
+- **Load:** the page fetches `songs.json` once, 4 s after it opens (so a tap answers at once), or sooner on the first tap or search. It is never re-fetched on a poll.
 
 Check it:
 
 ```bash
 .venv/bin/python tests/verify_song_index.py      # counts per song, Israel day, station
-node tests/verify_song_search.js                # the card: lazy load, matching, exact counts
+node tests/verify_song_search.js                # search card + tap-a-song popup: loading, matching, exact counts
 
 # The most played song today, straight from the published index
 python3 -c "import json;d=json.load(open('docs/data/songs.json'));t=len(d['days'])-1;print(max((sum(r[5][i+2] for i in range(0,len(r[5]),3) if r[5][i]==t),r[0],r[1]) for r in d['songs']))"

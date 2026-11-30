@@ -28,9 +28,10 @@ family is generated, so it is documented as a pattern.
 | `shell:tabs` | flow | The three tab buttons (now / insights / deep) | static markup |
 | `shell:stations` | inline | Station filter pill row (insights and deep only) | `renderPills()` |
 | `shell:footer` | corner | Footer stats line | static markup |
-| `now:song-search` | corner | Song lookup card: search box and the "how many times was it played" answer, `#songResults` | static markup + `renderSongResults()` |
+| `song:card` | corner | Song stats popup opened by tapping any song name (Now cards, top songs, cross-station, history), `#songModalBody` | `renderSongModal()` |
 | `now:stations` | flow | Now Playing grid, `#npGrid` | static markup |
 | `now:station-<slug>` | corner | One card per station, e.g. `now:station-kan-88` | `renderNowPlaying()` |
+| `insights:song-search` | corner | Song lookup card at the top of Insights: search box and the "how many times was it played" answer, `#songResults` | static markup + `renderSongResults()` |
 | `insights:top-songs` | corner | Top songs card, including its window pills | `renderTopSongs()` |
 | `insights:top-artists` | corner | Top artists card, including its window pills | `renderTopArtists()` |
 | `insights:cross-station` | corner | Cross-station card (songs that jump between stations) | `renderCrossStation()` |

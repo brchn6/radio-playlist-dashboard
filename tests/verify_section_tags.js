@@ -183,7 +183,8 @@ check('now:station- tags carry the station slug',
 // run after the event loop turns (a macrotask drains every microtask).
 (async () => {
   const clickHandlers = listeners.click || [];
-  check('the copy handler is registered once', clickHandlers.length === 1, 'handlers=' + clickHandlers.length);
+  // Other document-level click handlers exist (the song:card popup, 2026-11-30),
+  // so count what matters: one tag click copies exactly once.
   const fire = id => clickHandlers.forEach(fn => fn({
     target: { closest: sel => (sel === '.sec-tag' ? { dataset: { sec: id } } : null) },
   }));
@@ -191,6 +192,7 @@ check('now:station- tags carry the station slug',
   fire('deep:redundancy');
   await new Promise(r => setTimeout(r, 0));
   check('click copies the id via the clipboard API', clipboard[0] === 'deep:redundancy', clipboard.join(','));
+  check('one click copies exactly once (copy handler registered once)', clipboard.length === 1, 'writes=' + clipboard.length);
   check('click confirms with the toast',
         els.secToast._text.includes('deep:redundancy') && els.secToast.classes.has('show'));
 

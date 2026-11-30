@@ -1,5 +1,6 @@
-// Verifies the now:song-search card: type a song, get the exact number of
-// plays today / 7 days / 30 days / all time, split by station.
+// Verifies the song stats: the insights:song-search card (type a song) and the
+// song:card popup (tap any song name), both showing the exact number of plays
+// today / 7 days / 30 days / all time, split by station.
 //
 // Why this exists (2026-11-30): "was this played ten times today?" could not be
 // answered from the dashboard. History search only filters what the browser
@@ -19,6 +20,13 @@
 //      row opens its card
 //   6. no match says so plainly; a failed load says so instead of "0 plays"
 //   7. artist/title text is escaped (no HTML injection from Shazam data)
+//   8. the search card lives in Insights; the Now tab stays search-free
+//      (Bar, 2026-11-30: "the Now tab needs to be as simple as possible")
+//   9. tapping a song name (Now current + previous, history) opens the popup
+//      with that song's counts; unknown, jingle and not-yet-loaded songs say
+//      so; ✕, the backdrop and Escape close it
+//  10. a top-songs row opens the popup, and its "history" button runs the old
+//      drill-down (filter + time window) and closes the popup
 //
 // Usage:  node tests/verify_song_search.js [path/to/index.html]   (exit 0 = pass)
 const fs = require('fs');
@@ -65,11 +73,12 @@ function makeSandbox(serveSongs) {
   });
   const els = {};
   const fetched = [];
+  const docListeners = {};
   const document = {
     getElementById: id => (els[id] = els[id] || el(id)),
     querySelector: sel => (sel === '.tab-btn.active' ? null : el('q:' + sel)),
     querySelectorAll: () => [], createElement: () => el('new'),
-    addEventListener() {}, body: el('body'),
+    addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); }, body: el('body'),
     documentElement: { getAttribute: () => null, setAttribute() {}, removeAttribute() {} },
   };
   const fetch = (url) => {
@@ -93,9 +102,11 @@ function makeSandbox(serveSongs) {
   vm.createContext(sandbox);
   vm.runInContext(script + `
 ;globalThis.__t = { songState, songMatches, songCounts, onSongSearch, renderSongResults, selectSong, ensureSongIndex, fetchAll,
-  setStations(st) { stations = st; } };
+  songLink, openSongStats, closeSongModal, renderNowPlaying, renderHistory, onTopSongClick,
+  get filter() { return activeHistoryFilter; },
+  setStations(st) { stations = st; }, setD(d) { Object.assign(D, d); } };
 `, sandbox, { filename: 'docs/index.html:script' });
-  return { t: sandbox.__t, els, fetched, document };
+  return { t: sandbox.__t, els, fetched, document, docListeners };
 }
 
 const results = [];
@@ -179,6 +190,61 @@ async function search(sb, q) {
   // 7. escaping
   html = await search(sb, 'שיר עם');
   check('7. artist text is escaped', !/<img src=x/.test(html) && /&lt;img/.test(html), html.slice(0, 200));
+
+  // 8. placement
+  const page = fs.readFileSync(SRC, 'utf-8');
+  const npStart = page.indexOf('id="tab-np"'), insStart = page.indexOf('id="tab-insights"'), deepStart = page.indexOf('id="tab-deep"');
+  const at = page.indexOf('id="songSearch"');
+  check('8. search card is in the Insights tab', at > insStart && at < deepStart, { at, insStart, deepStart });
+  check('8. Now tab has no search box', !page.slice(npStart, insStart).includes('songSearch'));
+  check('8. search card is the first card in Insights', page.indexOf('<div class="card">', insStart) < at &&
+    page.indexOf('<div class="card">', page.indexOf('<div class="card">', insStart) + 1) > at);
+
+  // 9. tappable names -> popup
+  const fire = (type, ev) => (sb.docListeners[type] || []).forEach(fn => fn(ev));
+  const tap = node => fire('click', { target: { closest: sel => node(sel) }, preventDefault() {} });
+  const link = t.songLink('A & B', 'T "x"', 'inner');
+  check('9. songLink keeps raw artist/title in data-* (escaped for the attribute)', /data-sa="A &amp; B"/.test(link) && /data-st="T &quot;x&quot;"/.test(link) && /class="song-link"/.test(link), link);
+  t.setD({ current: [{ station_slug: 'galgalatz', artist: 'Marina Maximilian', title: 'עמוק בטל', recognized_at: '2026-11-30T09:00:00Z' }],
+           history: { history: [{ id: 2, station_slug: 'galgalatz', artist: 'Marina Maximilian', title: 'עמוק בטל', recognized_at: '2026-11-30T09:00:00Z' },
+                                { id: 1, station_slug: 'galgalatz', artist: 'Danny Sanderson', title: 'Gan Eden', recognized_at: '2026-11-30T08:55:00Z' }] } });
+  t.renderNowPlaying();
+  const np = sb.document.getElementById('npGrid').innerHTML;
+  check('9. Now card: current song is a song-link', /class="song-link" data-sa="Marina Maximilian" data-st="עמוק בטל"/.test(np), np.slice(0, 300));
+  check('9. Now card: previous song is a song-link', /class="song-link" data-sa="Danny Sanderson" data-st="Gan Eden"/.test(np));
+  const modal = sb.document.getElementById('songModal'), mbody = sb.document.getElementById('songModalBody');
+  modal.hidden = true;
+  tap(sel => sel === '.song-link' ? { dataset: { sa: 'Marina Maximilian', st: 'עמוק בטל' } } : null);
+  await sleep(20);
+  check('9. tapping a song name opens the popup', modal.hidden === false);
+  check('9. popup shows that song with its section tag and counts', /data-sec="song:card"/.test(mbody.innerHTML) && /song-answer/.test(mbody.innerHTML) && /עמוק בטל/.test(mbody.innerHTML), text(mbody.innerHTML).slice(0, 160));
+  check('9. lookup ignores case (song_key)', (await t.openSongStats('MARINA MAXIMILIAN', 'עמוק בטל'), /stat-card/.test(mbody.innerHTML)));
+  fire('keydown', { key: 'Escape' });
+  check('9. Escape closes', modal.hidden === true);
+  await t.openSongStats('Nobody', 'Never Played');
+  check('9. unknown song: says no plays in 30 days', /אין השמעות שלו ב-30 הימים האחרונים/.test(mbody.innerHTML) && !/stat-card/.test(mbody.innerHTML), text(mbody.innerHTML));
+  tap(sel => sel === '[data-song-close]' ? {} : null);
+  check('9. ✕ / backdrop closes', modal.hidden === true);
+  t.setD({ jingles: { tracks: [{ artist: 'Galgalatz', title: 'Jingle', kind: 'jingle' }] } });
+  await t.openSongStats('Galgalatz', 'Jingle');
+  check('9. jingle: says it is not counted', /לא נספר/.test(mbody.innerHTML), text(mbody.innerHTML));
+  t.closeSongModal();
+  const cold = makeSandbox(false);
+  await sleep(50);
+  await cold.t.openSongStats('Marina Maximilian', 'עמוק בטל');
+  const cb = cold.document.getElementById('songModalBody').innerHTML;
+  check('9. index unavailable: says so, never a fake 0', /לא הצלחנו לטעון/.test(cb) && !/stat-card/.test(cb), text(cb));
+
+  // 10. top songs row -> popup -> history drill-down
+  const row = { dataset: { title: 'עמוק בטל', artist: 'Marina Maximilian', count: '4', stations: '{"galgalatz":3}', window: '24h' } };
+  t.onTopSongClick({ target: { closest: sel => (sel === '.top-row' ? row : null) } });
+  await sleep(20);
+  check('10. top-songs row opens the popup', modal.hidden === false && /song-answer/.test(mbody.innerHTML));
+  check('10. popup offers the history drill-down', /data-song-drill/.test(mbody.innerHTML));
+  tap(sel => sel === '[data-song-drill]' ? {} : null);
+  const f = t.filter;
+  check('10. history button runs the drill-down with the row window', f && f.title === 'עמוק בטל' && f.timeWindow === '24h' && f.count === 4, f);
+  check('10. and closes the popup', modal.hidden === true);
 
   let fail = 0;
   for (const [label, pass, detail] of results) {

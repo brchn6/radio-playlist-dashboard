@@ -589,6 +589,27 @@
     .song-strip-bar.today{opacity:1}
     .song-strip-label{display:flex;justify-content:space-between;direction:ltr;font-size:var(--fs-xs);color:var(--muted);margin-top:var(--sp-1)}
     .song-meta{font-size:var(--fs-sm);color:var(--muted);margin-bottom:var(--sp-2)}
+    /* Any song name on the page: tap for its stats (song:card popup). */
+    .song-link{display:block;width:100%;min-height:44px;padding:0;margin:0;border:0;background:none;color:inherit;
+      font:inherit;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+    .song-link:hover .np-title,.song-link:hover .np-prev-title,.song-link:hover .cross-song,.song-link:hover .hist-title{text-decoration:underline dotted;text-underline-offset:3px}
+    .song-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+    .song-link>.np-title,.song-link>.np-artist,.song-link>.np-prev-title,.song-link>.np-prev-artist,.song-link>.cross-song,.song-link>.cross-artist{display:block}
+    .hist-info.song-link{flex:1;min-width:0;width:auto;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+    .song-modal{position:fixed;inset:0;z-index:1500;display:flex;align-items:center;justify-content:center;padding:var(--sp-4)}
+    .song-modal[hidden]{display:none}
+    .song-modal-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.45)}
+    .song-modal-sheet{position:relative;width:100%;max-width:520px;max-height:88vh;overflow:auto;
+      background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:var(--radius);
+      box-shadow:var(--shadow-lg);padding:var(--sp-5)}
+    .song-modal-close{position:absolute;top:var(--sp-2);left:var(--sp-2);width:44px;height:44px;min-height:44px;border:0;
+      border-radius:50%;background:none;color:var(--muted);font-size:var(--fs-lg);cursor:pointer}
+    .song-modal-close:hover{background:var(--card-hover);color:var(--fg)}
+    .song-modal .song-answer{margin-top:0}
+    @media (max-width:480px){
+      .song-modal{align-items:flex-end;padding:0}
+      .song-modal-sheet{max-width:none;border-radius:var(--radius) var(--radius) 0 0;max-height:85vh}
+    }
     .help-tip{position:relative;display:inline-flex;align-items:center;justify-content:center;
       width:24px;height:24px;min-height:24px;padding:0;border:0;background:none;cursor:help;
       color:var(--muted);font-family:var(--font-num);font-size:var(--fs-xs);font-weight:700;
@@ -1038,15 +1059,6 @@
 
 <!-- ═══ Tab 1: Now Playing ═══ -->
 <div class="tab-content active" id="tab-np">
-  <div class="card">
-    <button type="button" class="sec-tag" data-sec="now:song-search" title="now:song-search - click to copy">now:song-search</button>
-    <div class="section-header">
-      <div class="section-title">🔎 כמה פעמים זה הושמע?</div>
-      <div class="section-sub">חפשו שיר או אמן: ספירה מדויקת מכל התחנות</div>
-    </div>
-    <input class="hist-search song-search" id="songSearch" type="search" dir="auto" autocomplete="off" placeholder="שם השיר או האמן..." oninput="onSongSearch()" onfocus="ensureSongIndex()">
-    <div id="songResults"></div>
-  </div>
   <button type="button" class="sec-tag sec-tag-flow" data-sec="now:stations" title="now:stations - click to copy">now:stations</button>
   <div class="np-grid" id="npGrid">
     <div class="skeleton" style="height:120px"></div>
@@ -1058,6 +1070,15 @@
 
 <!-- ═══ Tab 2: Insights ═══ -->
 <div class="tab-content" id="tab-insights">
+  <div class="card">
+    <button type="button" class="sec-tag" data-sec="insights:song-search" title="insights:song-search - click to copy">insights:song-search</button>
+    <div class="section-header">
+      <div class="section-title">🔎 כמה פעמים זה הושמע?</div>
+      <div class="section-sub">חפשו שיר או אמן: ספירה מדויקת מכל התחנות</div>
+    </div>
+    <input class="hist-search song-search" id="songSearch" type="search" dir="auto" autocomplete="off" placeholder="שם השיר או האמן..." oninput="onSongSearch()" onfocus="ensureSongIndex()">
+    <div id="songResults"></div>
+  </div>
 
   <!-- Top Songs -->
   <div class="card">
@@ -1211,6 +1232,13 @@
 
 </div>
 
+<div class="song-modal" id="songModal" hidden>
+  <div class="song-modal-backdrop" data-song-close="1"></div>
+  <div class="song-modal-sheet" role="dialog" aria-modal="true" aria-label="נתוני השמעה של שיר">
+    <button type="button" class="song-modal-close" data-song-close="1" aria-label="סגור">✕</button>
+    <div id="songModalBody"></div>
+  </div>
+</div>
 <script>
 /* ══════════════════════════════════════════════════════════════════════
    Radio Dashboard v2 - Clean rebuild
@@ -1727,8 +1755,8 @@ function renderNowPlaying() {
     if (c) {
       h += '<div class="np-now">';
       h += '<div class="np-now-label">◄ מנגן עכשיו</div>';
-      h += '<div class="np-title">' + esc(c.title) + flagChip(c.flag) + '</div>';
-      h += '<div class="np-artist">' + esc(c.artist) + '</div>';
+      h += songLink(c.artist, c.title, '<span class="np-title">' + esc(c.title) + flagChip(c.flag) + '</span>' +
+        '<span class="np-artist">' + esc(c.artist) + '</span>');
       // Timing info
       const recogTs = c.recognized_at || '';
       const durSec = c.duration_seconds || 0;
@@ -1753,8 +1781,8 @@ function renderNowPlaying() {
     if (prev) {
       h += '<div class="np-prev">';
       h += '<div class="np-prev-label">▸ קודם</div>';
-      h += '<div class="np-prev-title">' + esc(prev.title) + flagChip(rowFlag(prev)) + '</div>';
-      h += '<div class="np-prev-artist">' + esc(prev.artist) + '</div>';
+      h += songLink(prev.artist, prev.title, '<span class="np-prev-title">' + esc(prev.title) + flagChip(rowFlag(prev)) + '</span>' +
+        '<span class="np-prev-artist">' + esc(prev.artist) + '</span>');
       h += '</div>';
     }
 
@@ -1767,23 +1795,24 @@ function renderNowPlaying() {
   el.innerHTML = h;
 }
 
-/* ── Song lookup (now:song-search, 2026-11-30) ──
+/* ── Song lookup (insights:song-search + song:card popup, 2026-11-30) ──
    Answers "how many times was this played today, and where?" from songs.json
    (built by generate_data.build_song_index from EVERY music play). History
    search cannot answer it: it only sees what this tab downloaded. songs.json
-   is ~1.4 MB (~0.5 MB gzipped on the wire), so it is fetched only when the user
-   focuses or types in the box, never at startup or on a poll. loadTracked()
-   is hash-gated, so a later search re-downloads only if the file changed.
+   is ~1.4 MB (~0.5 MB gzipped on the wire). It is fetched once, a few seconds
+   after the page is up (so a tap on a song name answers at once), or earlier
+   on the first search or tap; never on a poll. loadTracked() is hash-gated,
+   so a later search or tap re-downloads only if the file changed.
    Row: [artist, title, total_plays, last_unix_s, last_station_i,
          [day_i, station_i, n, ...]]; days[] are Israel dates, oldest first. */
-const songState = { index: null, hay: null, loading: null, failed: false, selected: null, timer: null };
+const songState = { index: null, hay: null, byKey: null, loading: null, failed: false, selected: null, timer: null, modal: null };
 const SONG_HITS_MAX = 8;
 
 function ensureSongIndex() {
   if (songState.loading) return songState.loading;
   songState.loading = loadTracked('songs.json').then(d => {
     if (d && Array.isArray(d.songs)) {
-      if (d !== songState.index) { songState.index = d; songState.hay = null; }
+      if (d !== songState.index) { songState.index = d; songState.hay = null; songState.byKey = null; }
       songState.failed = false;
     } else if (!songState.index) songState.failed = true;
     return songState.index;
@@ -1918,6 +1947,81 @@ function songAnswer(row) {
   return h + '</div>';
 }
 
+/* A song name anywhere on the page (Now cards, top songs, cross-station,
+   history): a button that opens that song's stats in the song:card popup.
+   inner is already-escaped HTML; artist/title go into data-* raw (escAttr),
+   so the lookup key matches the data exactly. */
+function songLink(artist, title, inner, cls) {
+  return '<button type="button" class="song-link' + (cls ? ' ' + cls : '') + '" data-sa="' + escAttr(artist || '') +
+    '" data-st="' + escAttr(title || '') + '" aria-label="' + escAttr('נתוני השמעה: ' + (title || '') + ' - ' + (artist || '')) + '">' + inner + '</button>';
+}
+
+function songRowFor(artist, title) {
+  const idx = songState.index;
+  if (!idx) return null;
+  if (!songState.byKey) {
+    songState.byKey = new Map();
+    idx.songs.forEach(r => songState.byKey.set(songKey({ artist: r[0], title: r[1] }), r));
+  }
+  return songState.byKey.get(songKey({ artist, title })) || null;
+}
+
+/* drill: the dataset of a top-songs row, so the popup can offer the old
+   "show these plays in History" drill-down. */
+async function openSongStats(artist, title, drill) {
+  songState.modal = { artist, title, drill: drill || null };
+  const m = document.getElementById('songModal');
+  m.hidden = false;
+  document.body.style.overflow = 'hidden';
+  renderSongModal();
+  if (!songState.index) { await ensureSongIndex(); renderSongModal(); }
+  else ensureSongIndex().then(renderSongModal);   // refresh if the file changed
+  const close = m.querySelector('.song-modal-close');
+  if (close && close.focus) close.focus();
+}
+
+function closeSongModal() {
+  if (!songState.modal) return;
+  songState.modal = null;
+  document.getElementById('songModal').hidden = true;
+  document.body.style.overflow = '';
+}
+
+function renderSongModal() {
+  const mo = songState.modal;
+  if (!mo) return;
+  const body = document.getElementById('songModalBody');
+  let h = secTag('song:card');
+  const row = songRowFor(mo.artist, mo.title);
+  if (row) h += songAnswer(row);
+  else {
+    h += '<div class="song-answer"><div class="song-answer-title">' + esc(mo.title) + '</div><div class="song-answer-artist">' + esc(mo.artist) + '</div>';
+    const kind = rowFlag({ artist: mo.artist, title: mo.title });
+    if (!songState.index) h += '<div class="song-note">' + (songState.failed ? 'לא הצלחנו לטעון את נתוני השירים. נסו שוב בעוד רגע.' : 'טוען...') + '</div>';
+    else if (kind) h += '<div class="song-note">' + flagChip(kind) + ' זה לא שיר (ג׳ינגל, פרסומת או פתיח), ולכן הוא לא נספר.</div>';
+    else h += '<div class="song-note">אין השמעות שלו ב-30 הימים האחרונים. ' +
+      helpTip('הנתונים מתעדכנים כל כמה דקות, אז שיר שזוהה ממש עכשיו יופיע כאן בקרוב.') + '</div>';
+    h += '</div>';
+  }
+  if (mo.drill) h += '<div class="np-actions" style="margin-top:var(--sp-2)"><button type="button" class="np-btn" data-song-drill="1">📋 ההשמעות בהיסטוריה</button></div>';
+  body.innerHTML = h;
+}
+
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('[data-song-close]')) { closeSongModal(); return; }
+  if (t.closest('[data-song-drill]') && songState.modal && songState.modal.drill) {
+    const ds = songState.modal.drill;
+    closeSongModal();
+    drillToHistory(ds);
+    return;
+  }
+  const link = t.closest('.song-link');
+  if (link) { e.preventDefault(); openSongStats(link.dataset.sa, link.dataset.st); }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSongModal(); });
+
 /* ══════════════════════════════════════════════════════════════════════
    TAB 2: INSIGHTS
    ══════════════════════════════════════════════════════════════════════ */
@@ -2015,7 +2119,7 @@ function renderTopArtists() {
 }
 
 /* ── Top-row click → History ── */
-document.getElementById('topSongsList').addEventListener('click', onTopRowClick);
+document.getElementById('topSongsList').addEventListener('click', onTopSongClick);
 document.getElementById('topArtistsList').addEventListener('click', onTopRowClick);
 
 function onTopRowClick(e) {
@@ -2024,11 +2128,23 @@ function onTopRowClick(e) {
   // Don't trigger if clicking a Spotify link or other interactive elements
   if (e.target.closest('a')) return;
 
-  const title = row.dataset.title;
-  const artist = row.dataset.artist;
-  const count = parseInt(row.dataset.count) || 0;
-  const stations = row.dataset.stations ? JSON.parse(row.dataset.stations) : {};
-  const timeWindow = row.dataset.window || '24h';
+  drillToHistory(row.dataset);
+}
+
+/* A top-SONG row opens the song's stats (song:card); its history drill-down
+   is a button inside that popup. Top-ARTIST rows still drill down directly. */
+function onTopSongClick(e) {
+  const row = e.target.closest('.top-row');
+  if (!row || e.target.closest('a')) return;
+  openSongStats(row.dataset.artist, row.dataset.title, Object.assign({}, row.dataset));
+}
+
+function drillToHistory(ds) {
+  const title = ds.title;
+  const artist = ds.artist;
+  const count = parseInt(ds.count) || 0;
+  const stations = ds.stations ? JSON.parse(ds.stations) : {};
+  const timeWindow = ds.window || '24h';
 
   activeHistoryFilter = { title, artist, count, stationBreakdown: stations, timeWindow, isArtist: !title };
 
@@ -2106,8 +2222,7 @@ function renderCrossStation() {
     h += '<div class="cross-row">';
     h += donutHtml;
     h += '<div class="cross-info">';
-    h += '<div class="cross-song">' + esc(t.title) + '</div>';
-    h += '<div class="cross-artist">' + esc(t.artist) + '</div>';
+    h += songLink(t.artist, t.title, '<span class="cross-song">' + esc(t.title) + '</span><span class="cross-artist">' + esc(t.artist) + '</span>');
     h += metaHtml;
     h += '<div class="cross-stations">' + pills + '</div>';
     h += '</div>';
@@ -2350,7 +2465,7 @@ function renderHistory() {
   shown.forEach(t => {
     h += '<div class="hist-item">';
     h += '<span class="hist-station" style="color:' + color(t.station_slug) + '">' + esc(name(t.station_slug)) + '</span>';
-    h += '<div class="hist-info"><span class="hist-artist">' + esc(t.artist) + '</span> - <span class="hist-title">' + esc(t.title) + '</span>' + flagChip(rowFlag(t)) + '</div>';
+    h += songLink(t.artist, t.title, '<span class="hist-artist">' + esc(t.artist) + '</span> - <span class="hist-title">' + esc(t.title) + '</span>' + flagChip(rowFlag(t)), 'hist-info');
     h += '<span class="hist-time">' + timeAgo(t.recognized_at) + '</span>';
     h += '</div>';
   });
@@ -4211,6 +4326,9 @@ async function init() {
   renderPills();
   renderAll();
   startLiveTimers();
+  // Song stats (songs.json, ~0.5 MB on the wire) load once in the background,
+  // so a tap on any song name answers without a wait. Never re-fetched on a poll.
+  setTimeout(() => { ensureSongIndex(); }, 4000);
   // Set initial button states
   document.getElementById('histDedupBtn').classList.add('active');
 

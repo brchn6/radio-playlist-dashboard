@@ -242,7 +242,8 @@ note(f"breakpoints present: {sorted(bps, key=int)}")
 # ── 5. interactive hit areas ─────────────────────────────────────────
 INTERACTIVE = ['.tab-btn', '.pill', '.window-pill', '.hist-btn', '.np-btn',
                '.explorer-btn', '.theme-toggle', '.hist-search', '.cluster-search',
-               '.explorer-search', '.top-spotify', '.method-btn']
+               '.explorer-search', '.top-spotify', '.method-btn',
+               '.song-link', '.song-hit', '.song-modal-close', '.song-search']
 for sel in INTERACTIVE:
     # selectors are frequently grouped (".a,.b{"), so match the class anywhere
     # in a selector list and then read that rule's body
