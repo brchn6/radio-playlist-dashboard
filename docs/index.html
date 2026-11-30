@@ -568,6 +568,27 @@
     .stat-card.tone-bad .stat-card-value{color:var(--bad)}
     .stat-card.tone-accent .stat-card-value{color:var(--accent)}
     .stat-card.tone-minor .stat-card-value{color:var(--minor)}
+    /* now:song-search - "how many times was this played?" */
+    .song-search{width:100%;box-sizing:border-box;min-height:44px;font-size:var(--fs-base)}
+    .song-hits{display:flex;flex-direction:column;gap:var(--sp-1);margin-top:var(--sp-2)}
+    .song-hit{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);width:100%;min-height:44px;
+      padding:var(--sp-2) var(--sp-3);border-radius:var(--radius-sm);border:1px solid var(--border-soft);
+      background:var(--card);color:var(--fg);font-family:var(--font);text-align:start;cursor:pointer}
+    .song-hit:hover,.song-hit:focus-visible{background:var(--card-hover)}
+    .song-hit-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-sm)}
+    .song-hit-name span{color:var(--muted)}
+    .song-note{color:var(--muted);font-size:var(--fs-sm);padding:var(--sp-2) 0}
+    .song-answer{margin-top:var(--sp-3)}
+    .song-answer-title{font-size:var(--fs-xl);font-weight:700;color:var(--fg)}
+    .song-answer-artist{font-size:var(--fs-md);color:var(--muted);margin-bottom:var(--sp-3)}
+    .song-stations{display:flex;flex-wrap:wrap;gap:var(--sp-1);align-items:center;margin-bottom:var(--sp-3)}
+    .song-stations .dot-sm{width:7px;height:7px;border-radius:50%;display:inline-block;margin-inline-end:4px}
+    .song-strip{display:flex;align-items:flex-end;gap:2px;height:48px;margin-top:var(--sp-1);direction:ltr}
+    .song-strip-bar{flex:1;min-width:0;background:var(--accent);opacity:.75;border-radius:2px 2px 0 0}
+    .song-strip-bar.zero{background:var(--track);opacity:1}
+    .song-strip-bar.today{opacity:1}
+    .song-strip-label{display:flex;justify-content:space-between;direction:ltr;font-size:var(--fs-xs);color:var(--muted);margin-top:var(--sp-1)}
+    .song-meta{font-size:var(--fs-sm);color:var(--muted);margin-bottom:var(--sp-2)}
     .help-tip{position:relative;display:inline-flex;align-items:center;justify-content:center;
       width:24px;height:24px;min-height:24px;padding:0;border:0;background:none;cursor:help;
       color:var(--muted);font-family:var(--font-num);font-size:var(--fs-xs);font-weight:700;
@@ -1017,6 +1038,15 @@
 
 <!-- ═══ Tab 1: Now Playing ═══ -->
 <div class="tab-content active" id="tab-np">
+  <div class="card">
+    <button type="button" class="sec-tag" data-sec="now:song-search" title="now:song-search - click to copy">now:song-search</button>
+    <div class="section-header">
+      <div class="section-title">🔎 כמה פעמים זה הושמע?</div>
+      <div class="section-sub">חפשו שיר או אמן: ספירה מדויקת מכל התחנות</div>
+    </div>
+    <input class="hist-search song-search" id="songSearch" type="search" dir="auto" autocomplete="off" placeholder="שם השיר או האמן..." oninput="onSongSearch()" onfocus="ensureSongIndex()">
+    <div id="songResults"></div>
+  </div>
   <button type="button" class="sec-tag sec-tag-flow" data-sec="now:stations" title="now:stations - click to copy">now:stations</button>
   <div class="np-grid" id="npGrid">
     <div class="skeleton" style="height:120px"></div>
@@ -1735,6 +1765,157 @@ function renderNowPlaying() {
   });
 
   el.innerHTML = h;
+}
+
+/* ── Song lookup (now:song-search, 2026-11-30) ──
+   Answers "how many times was this played today, and where?" from songs.json
+   (built by generate_data.build_song_index from EVERY music play). History
+   search cannot answer it: it only sees what this tab downloaded. songs.json
+   is ~1.4 MB (~0.5 MB gzipped on the wire), so it is fetched only when the user
+   focuses or types in the box, never at startup or on a poll. loadTracked()
+   is hash-gated, so a later search re-downloads only if the file changed.
+   Row: [artist, title, total_plays, last_unix_s, last_station_i,
+         [day_i, station_i, n, ...]]; days[] are Israel dates, oldest first. */
+const songState = { index: null, hay: null, loading: null, failed: false, selected: null, timer: null };
+const SONG_HITS_MAX = 8;
+
+function ensureSongIndex() {
+  if (songState.loading) return songState.loading;
+  songState.loading = loadTracked('songs.json').then(d => {
+    if (d && Array.isArray(d.songs)) {
+      if (d !== songState.index) { songState.index = d; songState.hay = null; }
+      songState.failed = false;
+    } else if (!songState.index) songState.failed = true;
+    return songState.index;
+  }).catch(() => { if (!songState.index) songState.failed = true; return songState.index; })
+    .finally(() => { songState.loading = null; });
+  return songState.loading;
+}
+
+function normSong(s) {
+  return String(s || '').toLowerCase().normalize('NFKD')
+    .replace(/[̀-֑ͯ-ׇ]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function ilDate(d) { return (d || new Date()).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }); }
+function dayNum(ymd) { const [y, m, d] = ymd.split('-').map(Number); return Date.UTC(y, m - 1, d) / 86400000; }
+
+/* Matches for a query, best first (the index is ordered by plays). Every
+   word of the query must appear in "artist title". */
+function songMatches(query) {
+  const idx = songState.index;
+  const words = normSong(query).split(' ').filter(Boolean);
+  if (!idx || !words.length) return [];
+  if (!songState.hay) songState.hay = idx.songs.map(r => normSong(r[0] + ' ' + r[1]));
+  const out = [];
+  songState.hay.forEach((h, i) => { if (words.every(w => h.includes(w))) out.push(i); });
+  return out;
+}
+
+/* Counts for one song row. today = Israel date "YYYY-MM-DD" (defaults to now).
+   An index built before midnight still answers correctly: "today" falls
+   after its last day and simply has no plays yet. */
+function songCounts(row, today) {
+  const idx = songState.index;
+  const days = idx.days;
+  const ti = days.length - 1 + (dayNum(today || ilDate()) - dayNum(days[days.length - 1]));
+  const out = { today: 0, week: 0, month: 0, total: row[2], perDay: days.map(() => 0), todayBy: {}, monthBy: {} };
+  const p = row[5] || [];
+  for (let i = 0; i < p.length; i += 3) {
+    const d = p[i], slug = idx.stations[p[i + 1]], n = p[i + 2];
+    out.month += n;
+    out.perDay[d] += n;
+    out.monthBy[slug] = (out.monthBy[slug] || 0) + n;
+    if (d === ti) { out.today += n; out.todayBy[slug] = (out.todayBy[slug] || 0) + n; }
+    if (d > ti - 7 && d <= ti) out.week += n;
+  }
+  return out;
+}
+
+function onSongSearch() {
+  clearTimeout(songState.timer);
+  songState.timer = setTimeout(async () => {
+    songState.selected = null;
+    if (normSong(document.getElementById('songSearch').value)) {
+      if (!songState.index) renderSongResults();   // "loading..."
+      await ensureSongIndex();
+    }
+    renderSongResults();
+  }, 150);
+}
+
+function selectSong(i) { songState.selected = i; renderSongResults(); }
+
+function renderSongResults() {
+  const el = document.getElementById('songResults');
+  const q = document.getElementById('songSearch').value || '';
+  if (!normSong(q)) { el.innerHTML = ''; return; }
+  if (!songState.index) {
+    el.innerHTML = '<div class="song-note">' + (songState.failed ? 'לא הצלחנו לטעון את נתוני השירים. נסו שוב בעוד רגע.' : 'טוען...') + '</div>';
+    return;
+  }
+  const hits = songMatches(q);
+  if (!hits.length) {
+    el.innerHTML = '<div class="song-note">לא הושמע ב-30 הימים האחרונים בשום תחנה. ' +
+      helpTip('השמות הם כמו ששזאם מזהה אותם, לפעמים באנגלית. נסו מילה אחת מהשם או את שם האמן.') + '</div>';
+    return;
+  }
+  const sel = songState.selected != null ? songState.selected : (hits.length === 1 ? hits[0] : null);
+  let h = '';
+  if (sel == null || hits.length > 1) {
+    h += '<div class="song-hits">';
+    hits.slice(0, SONG_HITS_MAX).forEach(i => {
+      const r = songState.index.songs[i], c = songCounts(r);
+      h += '<button type="button" class="song-hit" data-song="' + i + '"' + (i === sel ? ' aria-pressed="true"' : '') + '>' +
+        '<span class="song-hit-name">' + esc(r[1]) + ' <span>· ' + esc(r[0]) + '</span></span>' +
+        '<span class="chip' + (c.today ? ' chip-ok' : '') + '">' + c.today + ' היום · ' + c.week + ' בשבוע</span></button>';
+    });
+    h += '</div>';
+    if (hits.length > SONG_HITS_MAX) h += '<div class="song-note">ועוד ' + (hits.length - SONG_HITS_MAX) + ' שירים. הוסיפו מילה כדי לדייק.</div>';
+  }
+  if (sel != null) h += songAnswer(songState.index.songs[sel]);
+  el.innerHTML = h;
+  el.onclick = e => { const b = e.target.closest && e.target.closest('.song-hit'); if (b) selectSong(Number(b.dataset.song)); };
+}
+
+function songAnswer(row) {
+  const idx = songState.index, c = songCounts(row);
+  const card = (v, label, tone, tipText) => '<div class="stat-card' + (tone ? ' tone-' + tone : '') + '"><div class="stat-card-value">' + v +
+    '</div><div class="stat-card-label">' + label + (tipText ? ' ' + helpTip(tipText) : '') + '</div></div>';
+  let h = '<div class="song-answer">';
+  h += '<div class="song-answer-title">' + esc(row[1]) + '</div><div class="song-answer-artist">' + esc(row[0]) + '</div>';
+  h += '<div class="stat-cards">' +
+    card(c.today, 'היום', c.today ? 'accent' : '', 'מחצות לפי שעון ישראל, בכל התחנות') +
+    card(c.week, '7 ימים', '') + card(c.month, '30 ימים', '') +
+    card(row[2], 'סה״כ', '', 'כל ההשמעות שנקלטו מאז שהאיסוף התחיל ביולי 2026') + '</div>';
+  const by = c.today ? c.todayBy : c.monthBy;
+  const slugs = Object.keys(by).sort((a, b) => by[b] - by[a]);
+  if (slugs.length) {
+    h += '<div class="song-stations"><span class="song-meta">' + (c.today ? 'היום לפי תחנה:' : '30 ימים לפי תחנה:') + '</span>';
+    slugs.forEach(sl => {
+      const st = stationBySlug(sl) || { name: sl, color: 'var(--muted)' };
+      h += '<span class="chip"><span class="dot-sm" style="background:' + st.color + '"></span>' + esc(st.name) + ' ' + by[sl] + '</span>';
+    });
+    h += '</div>';
+  }
+  if (row[3]) {
+    const ts = new Date(row[3] * 1000).toISOString();
+    const lst = row[4] != null ? stationBySlug(idx.stations[row[4]]) : null;
+    h += '<div class="song-meta">🕐 הושמע לאחרונה <span class="time-ago" data-ts="' + ts + '">' + timeAgo(ts) + '</span>' +
+      (lst ? ' ב' + esc(lst.name) : '') + '</div>';
+  }
+  const max = Math.max(1, ...c.perDay);
+  const lastI = idx.days.length - 1;
+  h += '<div class="song-strip" role="img" aria-label="השמעות ביום, 30 ימים">';
+  c.perDay.forEach((n, i) => {
+    h += '<div class="song-strip-bar' + (n ? '' : ' zero') + (i === lastI ? ' today' : '') + '" style="height:' +
+      (n ? Math.max(8, Math.round(n / max * 100)) : 4) + '%" title="' + idx.days[i] + ': ' + n + '"></div>';
+  });
+  h += '</div><div class="song-strip-label"><span>לפני 30 יום</span><span>היום</span></div>';
+  h += '<div class="np-actions" style="margin-top:var(--sp-3)"><a href="' + spotifySearchUrl(row[0], row[1]) +
+    '" target="_blank" class="np-btn" style="color:#1DB954;border-color:#1DB95455">🎧 Spotify</a></div>';
+  return h + '</div>';
 }
 
 /* ══════════════════════════════════════════════════════════════════════

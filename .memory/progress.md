@@ -794,3 +794,13 @@ Bar: "fix the mirror, continue to step 2, finish everything planned, make it bet
 | `d6645fc6` | flock on data/.publish.lock: crontab `*/5 publish.py` and the collector never overlap. |
 
 Open, needs Bar: (1) **galil stream 404 since 2026-11-27 15:59Z** (radio.streamgates.net/stream/galil; host fine, mount gone; no official replacement URL found). (2) Remove the redundant crontab `*/5 publish.py`? (ops publishing stage reads logs/publish.log, so switch ops to updater.log first). (3) Push 15+ commits (page change `opsPct` reaches users only after Pages deploy). (4) Measure saved% for 24 h after 07:43Z with the same method as the baseline and compare to 95.2%. Still open from before: daily unclean reboots, digest channel, two tooltip primitives, "Chunky Monkey" flag.
+
+## 2026-11-30 - Song lookup card (now:song-search) + pushed + galil back
+
+Pushed the 15 reliability commits on Bar's go (`b0afd7b9..45b7db92`). galil's stream came back by itself on 2026-11-29 09:07Z (down ~41 h); the stale-result fix showed it as "nothing heard" meanwhile.
+
+Bar's ask: the app has lots of data but cannot answer "was this song played 10 times today?" (a family dinner argument). Cause: the history search sits at the bottom of the second tab and only filters downloaded days, so it undercounts; top.json keeps only the top 50.
+
+Built slice 1 of the UX plan: a search card at the top of the Now tab. `generate_data.build_song_index()` writes `songs.json` (every song played in the last 30 Israel days: counts per day x station, all-time total, last play; 17.8k songs, 1.4 MB, 514 KB on the wire). The page fetches it only on search. Live check: today's count for the top 300 songs == direct mirror count (0 mismatches). Tests: `verify_song_index.py`, `verify_song_search.js` (28 checks). Full suite green.
+
+Next slices proposed to Bar (not started): (3) regroup tabs around questions (Now = playing + search, Charts = top lists with the same tap-for-details card, Deep = the rest); (4) trim explanatory text into tooltips. Still open: remove redundant crontab publisher (move ops off publish.log first); measure saved% vs the 95.2% baseline (exclude galil's outage); daily unclean reboots, digest channel, two tooltip primitives, "Chunky Monkey" flag.

@@ -552,3 +552,8 @@ zero-warning posture. Same reasoning applies to any generated class name.
 ## 2026-11-28 - The working tree is live
 
 The collector runs `generate_data.py` and cron runs `publish.py` / ops timer runs `ops_monitor.py` straight from this checkout, so an edit there is in production on the next cycle, before commit. Only `updater.py` (long-running) needs a restart. Make changes test-first and complete before saving the file, or work in `.worktrees/`.
+
+## 2026-11-30 - Tests must not share a lock with production
+
+**What went wrong:** `verify_publish_failure_log.py` cases 1-3 used the real `data/.publish.lock`. When the live collector was publishing, every test run was "skipped" and 11 checks failed; it looked like a regression.
+**Correct approach:** point `publish.LOCK_FILE` (and any shared path) at a temp dir for the whole test run. Because the working tree is live, any test touching `data/` competes with production.

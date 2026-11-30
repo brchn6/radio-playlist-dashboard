@@ -14,6 +14,7 @@ Files written to docs/data/:
   history_index.json   list of per-day shards + totals (changes once a day)
   history/YYYY-MM-DD.json  per-day immutable track shards (only today changes)
   top.json             top artists/songs per time window, with prev-window counts
+  songs.json           per-song play counts (30 Israel days, by day and station)
   trends.json          daily activity, discovery rate, rising artists
   cross_station.json   songs heard on 2+ stations
   bpm_key.json, clusters.json, transitions.json, transition_map.json, uptime.json
@@ -757,6 +758,58 @@ def build_top(tracks: list[dict[str, Any]], now: datetime,
             "total_plays": len(cur),
         }
     return windows
+
+
+SONG_INDEX_DAYS = 30
+
+
+def build_song_index(tracks: list[dict[str, Any]], now: datetime, slugs: list[str],
+                     days: int = SONG_INDEX_DAYS) -> dict[str, Any]:
+    """songs.json: per-song play counts so the page can answer "how many
+    times was this played today / this week, and where?" exactly.
+
+    History search only sees what the browser already downloaded, so it
+    undercounts; top.json keeps only the top 50. This index covers every
+    song played in the last `days` Israel calendar days (bounded size):
+
+      days      ["YYYY-MM-DD", ...] oldest first, last = today (Israel)
+      stations  slugs; cells refer to them by index
+      songs     [artist, title, total_plays, last_unix_s, last_station_i,
+                 [day_i, station_i, n, day_i, station_i, n, ...]]
+                ordered by plays in the window, most first
+
+    Spelling variants are one song (song_key) shown with the newest spelling.
+    total_plays counts every play in `tracks` (all time); cells only the window.
+    """
+    today = now.astimezone(IL_TZ).date()
+    day_list = [(today - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
+    day_i = {d: i for i, d in enumerate(day_list)}
+    st_i = {s: i for i, s in enumerate(slugs)}
+    acc: dict[str, dict[str, Any]] = {}
+    for t in tracks:
+        e = acc.get(song_key(t))
+        if e is None:
+            e = acc[song_key(t)] = {"t": t, "n": 0, "w": 0, "cells": defaultdict(int)}
+        e["n"] += 1
+        if t["_dt"] > e["t"]["_dt"]:
+            e["t"] = t
+        di = day_i.get(t["_il"].date().isoformat())
+        if di is None:
+            continue
+        e["w"] += 1
+        si = st_i.get(t["station_slug"])
+        if si is not None:
+            e["cells"][(di, si)] += 1
+    songs = []
+    for e in sorted((e for e in acc.values() if e["w"]),
+                    key=lambda e: (-e["w"], song_key(e["t"]))):
+        last = e["t"]
+        flat: list[int] = []
+        for (di, si), n in sorted(e["cells"].items()):
+            flat += [di, si, n]
+        songs.append([last["artist"], last["title"], e["n"], int(last["_dt"].timestamp()),
+                      st_i.get(last["station_slug"]), flat])
+    return {"days": day_list, "stations": list(slugs), "tz": "Asia/Jerusalem", "songs": songs}
 
 
 def build_heatmap(tracks: list[dict[str, Any]], slugs: list[str], now: datetime) -> dict[str, Any]:
@@ -1851,6 +1904,10 @@ def generate_all(output_dir: Path = DATA_DIR) -> dict[str, int]:
 
     maybe_write_json(output_dir / "top.json", "top.json",
                      lambda: {"windows": build_top(music, now, first_seen_map)},
+                     sizes, slow_s, now)
+    # Song lookup on the Now tab: fetched only when someone searches.
+    maybe_write_json(output_dir / "songs.json", "songs.json",
+                     lambda: build_song_index(repeat_safe(music), now, slugs),
                      sizes, slow_s, now)
 
     # v2: removed timeline.json, heatmap.json, non_music.json
