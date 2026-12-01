@@ -27,6 +27,10 @@
 //      so; ✕, the backdrop and Escape close it
 //  10. a top-songs row opens the popup, and its "history" button runs the old
 //      drill-down (filter + time window) and closes the popup
+//  11. same station first (Bar, 2026-12-01): a song tapped on a station's Now
+//      card or a history row opens filtered to THAT station (counts, all-time
+//      total, last play, today's play times, bar strip); station chips switch
+//      to all stations and back; top songs and search follow the top pills
 //
 // Usage:  node tests/verify_song_search.js [path/to/index.html]   (exit 0 = pass)
 const fs = require('fs');
@@ -38,19 +42,35 @@ const SRC = process.argv[2] || path.join(ROOT, 'docs', 'index.html');
 const script = fs.readFileSync(SRC, 'utf-8').match(/<script>([\s\S]*?)<\/script>/g).pop()
   .replace(/^<script>/, '').replace(/<\/script>$/, '');
 
-// ── fixture: 30 Israel days ending 2026-11-30 ─────────────────────────
+// ── fixture: 30 Israel days ending on the REAL Israel today, so cards
+// rendered with the page's own clock are deterministic on any day ─────
+const TODAY = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+const addDays = (ymd, n) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 const DAYS = [];
-for (let i = 29; i >= 0; i--) DAYS.push(new Date(Date.UTC(2026, 10, 30 - i)).toISOString().slice(0, 10));
+for (let i = 29; i >= 0; i--) DAYS.push(addDays(TODAY, -i));
 const T = 29;   // today's day index
+// Israel 08:12, 11:40, 15:03 today (Israel is UTC+2 in winter, +3 in summer;
+// derive the offset instead of assuming it).
+const ilUnix = (hh, mm) => {
+  const [y, m, d] = TODAY.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d, hh, mm) / 1000;
+  const shown = new Date(guess * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' });
+  const [sh, sm] = shown.split(':').map(Number);
+  return guess - ((sh * 60 + sm) - (hh * 60 + mm)) * 60;
+};
+const T1 = ilUnix(8, 12), T2 = ilUnix(11, 40), T3 = ilUnix(15, 3), T4 = ilUnix(16, 45);
 const SONGS = {
   days: DAYS, stations: ['galgalatz', 'kan-88', 'galil'], tz: 'Asia/Jerusalem',
   songs: [
     // 4 today (3 galgalatz, 1 kan-88), 2 three days ago, 1 ten days ago, total 50
-    ['Marina Maximilian', 'עמוק בטל', 50, 1764493200, 0, [T - 10, 2, 1, T - 3, 1, 2, T, 0, 3, T, 1, 1]],
-    ['Danny Sanderson', 'Gan Eden', 9, 1764000000, 1, [T - 5, 1, 1]],
-    ['Danny Sanderson', 'Kmo Tzipor', 4, 1764000000, 1, [T - 20, 1, 1]],
-    ['<img src=x onerror=alert(1)>', 'שִׁיר עִם נִקּוּד', 1, 1764400000, 2, [T, 2, 1]],
-  ].concat(Array.from({ length: 12 }, (_, i) => ['Many Artist', 'Song ' + i, 1, 1764000000, 0, [T - 1, 0, 1]])),
+    // per station all time: galgalatz 30 (last T4), kan-88 15 (last T2), galil 5
+    // today's times: galgalatz 08:12, 15:03, 16:45; kan-88 11:40
+    ['Marina Maximilian', 'עמוק בטל', 50, T4, 0, [T - 10, 2, 1, T - 3, 1, 2, T, 0, 3, T, 1, 1],
+      [0, 30, T4, 1, 15, T2, 2, 5, 1763000000], [0, T1, 1, T2, 0, T3, 0, T4]],
+    ['Danny Sanderson', 'Gan Eden', 9, 1764000000, 1, [T - 5, 1, 1], [1, 9, 1764000000], []],
+    ['Danny Sanderson', 'Kmo Tzipor', 4, 1764000000, 1, [T - 20, 1, 1], [1, 4, 1764000000], []],
+    ['<img src=x onerror=alert(1)>', 'שִׁיר עִם נִקּוּד', 1, 1764400000, 2, [T, 2, 1], [2, 1, 1764400000], [2, T1]],
+  ].concat(Array.from({ length: 12 }, (_, i) => ['Many Artist', 'Song ' + i, 1, 1764000000, 0, [T - 1, 0, 1], [0, 1, 1764000000], []])),
 };
 const STATIONS = [
   { slug: 'galgalatz', name: 'גלגלצ', color: '#f00' },
@@ -101,7 +121,7 @@ function makeSandbox(serveSongs) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(script + `
-;globalThis.__t = { songState, songMatches, songCounts, onSongSearch, renderSongResults, selectSong, ensureSongIndex, fetchAll,
+;globalThis.__t = { setActiveStation(v) { activeStation = v; }, clearHistoryFilter, songState, songMatches, songCounts, onSongSearch, renderSongResults, selectSong, ensureSongIndex, fetchAll,
   songLink, openSongStats, closeSongModal, renderNowPlaying, renderHistory, onTopSongClick,
   get filter() { return activeHistoryFilter; },
   setStations(st) { stations = st; }, setD(d) { Object.assign(D, d); } };
@@ -137,7 +157,7 @@ async function search(sb, q) {
 
   // 3. one match -> answer card (date pinned by passing today explicitly below)
   const row0 = t.songState.index.songs[0];
-  const c = t.songCounts(row0, '2026-11-30');
+  const c = t.songCounts(row0, TODAY);
   check('3. today = 4 (3 galgalatz + 1 kan-88)', c.today === 4, JSON.stringify(c.todayBy));
   check('3. today by station exact', JSON.stringify(c.todayBy) === JSON.stringify({ galgalatz: 3, 'kan-88': 1 }), JSON.stringify(c.todayBy));
   check('3. 7 days = 6 (today 4 + 3 days ago 2)', c.week === 6, c.week);
@@ -145,16 +165,21 @@ async function search(sb, q) {
   check('3. all time = 50', c.total === 50, c.total);
   check('3. per-day bar data has 30 days, today last', c.perDay.length === 30 && c.perDay[29] === 4 && c.perDay[26] === 2, c.perDay.join(','));
   // Card text uses the real clock, so only check it when the real Israel date is the fixture's.
-  check('3. single match opens the card with the title and station names',
-    /עמוק בטל/.test(html) && /Marina Maximilian/.test(html) && /song-answer/.test(html) && /stat-card/.test(html), text(html).slice(0, 200));
-  check('3. card has a 30-bar strip', (html.match(/song-strip-bar/g) || []).length === 30, (html.match(/song-strip-bar/g) || []).length);
+  check('3. search lists the match with its today/week chip (no inline card)',
+    (html.match(/class="song-hit"/g) || []).length === 1 && /4 היום · 6 בשבוע/.test(text(html)) && !/song-answer/.test(html), text(html).slice(0, 200));
+  t.selectSong(t.songMatches('עמוק')[0]);
+  await sleep(20);
+  const mb0 = sb.document.getElementById('songModalBody').innerHTML;
+  check('3. tapping the hit opens the popup with the card', sb.document.getElementById('songModal').hidden === false && /stat-card/.test(mb0) && /עמוק בטל/.test(mb0), text(mb0).slice(0, 200));
+  check('3. card has a 30-bar strip', (mb0.match(/song-strip-bar/g) || []).length === 30, (mb0.match(/song-strip-bar/g) || []).length);
+  t.closeSongModal();
 
   // 4. index built yesterday: today has no plays yet, the week window shifts
-  const y = t.songCounts(row0, '2026-12-01');
+  const y = t.songCounts(row0, addDays(TODAY, 1));
   check('4. next Israel day: today = 0', y.today === 0, y.today);
   check('4. next Israel day: 7 days = 6 (yesterday 4 + 4 days ago 2)', y.week === 6, y.week);
-  const z = t.songCounts(row0, '2026-12-04');
-  check('4. four days later: 7 days = 4 (the 11-27 plays drop out on 12-04)', z.week === 4, z.week);
+  const z = t.songCounts(row0, addDays(TODAY, 4));
+  check('4. four days later: 7 days = 4 (the plays 3 days before today drop out)', z.week === 4, z.week);
 
   // 2. matching
   const titles = q => t.songMatches(q).map(i => t.songState.index.songs[i][1]);
@@ -175,8 +200,10 @@ async function search(sb, q) {
   check('5. row shows today/week chip', /0 היום · 1 בשבוע|0 היום · 0 בשבוע/.test(text(html)), text(html));
   const i = t.songMatches('danny')[1];
   t.selectSong(i);
-  html = sb.document.getElementById('songResults').innerHTML;
-  check('5. tapping a row opens its card, list stays', /song-answer/.test(html) && /Kmo Tzipor/.test(html) && /class="song-hit"/.test(html), text(html).slice(0, 120));
+  await sleep(20);
+  check('5. tapping a row opens its popup', /Kmo Tzipor/.test(sb.document.getElementById('songModalBody').innerHTML));
+  check('5. the list stays under the popup', /class="song-hit"/.test(sb.document.getElementById('songResults').innerHTML));
+  t.closeSongModal();
 
   // 6. no match, failed load
   html = await search(sb, 'zzzz nothing');
@@ -245,6 +272,59 @@ async function search(sb, q) {
   const f = t.filter;
   check('10. history button runs the drill-down with the row window', f && f.title === 'עמוק בטל' && f.timeWindow === '24h' && f.count === 4, f);
   check('10. and closes the popup', modal.hidden === true);
+
+  // 11. same station first
+  const g = t.songCounts(row0, TODAY, 'galgalatz');
+  check('11. counts for one station: today 3, week 3, 30 days 3', g.today === 3 && g.week === 3 && g.month === 3, g);
+  check('11. all-time total and last play are that station\'s', g.total === 30 && g.last === T4 && g.lastSlug === 'galgalatz', g);
+  check('11. today\'s times are that station\'s, oldest first', JSON.stringify(g.times.map(x => x.unix)) === JSON.stringify([T1, T3, T4]), g.times);
+  check('11. strip is that station\'s', g.perDay[T] === 3 && g.perDay[T - 3] === 0, g.perDay.slice(-4));
+  const k = t.songCounts(row0, TODAY, 'kan-88');
+  check('11. other station: kan-88 today 1, week 3, total 15', k.today === 1 && k.week === 3 && k.total === 15 && k.times.length === 1, k);
+  check('11. all stations unchanged: today 4, total 50, 4 times', t.songCounts(row0, TODAY).today === 4 && t.songCounts(row0, TODAY).total === 50 && t.songCounts(row0, TODAY).times.length === 4);
+  check('11. next day: no play times listed', t.songCounts(row0, addDays(TODAY, 1), 'galgalatz').times.length === 0);
+
+  t.renderNowPlaying();
+  const np2 = sb.document.getElementById('npGrid').innerHTML;
+  check('11. Now card link carries its station', /data-st="עמוק בטל" data-ss="galgalatz"/.test(np2), np2.slice(0, 400));
+  tap(sel => sel === '.song-link' ? { dataset: { sa: 'Marina Maximilian', st: 'עמוק בטל', ss: 'galgalatz' } } : null);
+  await sleep(20);
+  let mb = mbody.innerHTML;
+  check('11. popup opens on the tapped station', t.songState.modal.station === 'galgalatz' && /היום בגלגלצ/.test(text(mb)), text(mb).slice(0, 200));
+  check('11. its chip is active, "all stations" is offered', /class="pill active" data-song-station="galgalatz"/.test(mb) && /data-song-station=""/.test(mb), mb.match(/data-song-station="[^"]*"/g));
+  const statVals = [...mb.matchAll(/stat-card-value">(\d+)</g)].map(m => +m[1]);
+  check('11. stat cards: 3 today, 3 week, 3 month, 30 total', JSON.stringify(statVals) === '[3,3,3,30]', statVals);
+  const timeChips = (mb.match(/<div class="song-times">[\s\S]*?<\/div>/) || [''])[0];
+  check('11. lists today\'s 3 play times on that station', ['08:12', '15:03', '16:45'].every(x => timeChips.includes(x)) && !timeChips.includes('11:40'), text(timeChips));
+  check('11. last play says "on this station"', /הושמע לאחרונה בתחנה הזו/.test(mb));
+  tap(sel => sel === '[data-song-station]' ? { dataset: { songStation: '' } } : null);
+  mb = mbody.innerHTML;
+  check('11. "all stations" chip switches to all: 4 today, 50 total, 4 times',
+    t.songState.modal.station === null && JSON.stringify([...mb.matchAll(/stat-card-value">(\d+)</g)].map(m => +m[1])) === '[4,6,7,50]' && /11:40/.test(mb), text(mb).slice(0, 200));
+  tap(sel => sel === '[data-song-station]' ? { dataset: { songStation: 'kan-88' } } : null);
+  check('11. a station chip switches to it', t.songState.modal.station === 'kan-88' && /היום בכאן 88/.test(text(mbody.innerHTML)));
+  t.closeSongModal();
+
+  t.clearHistoryFilter();            // section 10 left its drill-down filter on
+  sb.document.getElementById("histSearch").value = "";
+  t.renderHistory();
+  const hl = sb.document.getElementById('historyList').innerHTML;
+  check('11. history row link carries its station', /class="song-link hist-info" data-sa="Danny Sanderson" data-st="Gan Eden" data-ss="galgalatz"/.test(hl), hl.slice(0, 300));
+  await t.openSongStats('Danny Sanderson', 'Gan Eden', null, 'galgalatz');
+  mb = mbody.innerHTML;
+  check('11. never on this station: says so, chip still offered, total 0', /לא הושמע בתחנה הזו/.test(mb) && /data-song-station="galgalatz"/.test(mb) &&
+    JSON.stringify([...mb.matchAll(/stat-card-value">(\d+)</g)].map(m => +m[1])) === '[0,0,0,0]', text(mb).slice(0, 200));
+  t.closeSongModal();
+  t.setActiveStation('kan-88');
+  t.onTopSongClick({ target: { closest: sel => (sel === '.top-row' ? row : null) } });
+  await sleep(20);
+  check('11. top-songs row follows the top station pill', t.songState.modal.station === 'kan-88');
+  t.closeSongModal();
+  t.selectSong(t.songMatches('עמוק')[0]);
+  await sleep(20);
+  check('11. a search hit follows the top station pill', t.songState.modal.station === 'kan-88');
+  t.closeSongModal();
+  t.setActiveStation(null);
 
   let fail = 0;
   for (const [label, pass, detail] of results) {

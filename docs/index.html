@@ -589,6 +589,8 @@
     .song-strip-bar.today{opacity:1}
     .song-strip-label{display:flex;justify-content:space-between;direction:ltr;font-size:var(--fs-xs);color:var(--muted);margin-top:var(--sp-1)}
     .song-meta{font-size:var(--fs-sm);color:var(--muted);margin-bottom:var(--sp-2)}
+    .song-times{display:flex;flex-wrap:wrap;gap:var(--sp-1);align-items:center;margin-bottom:var(--sp-3);font-family:var(--font-num)}
+    .song-times .dot-sm{width:7px;height:7px;border-radius:50%;display:inline-block;margin-inline-end:4px}
     /* Any song name on the page: tap for its stats (song:card popup). */
     .song-link{display:block;width:100%;min-height:44px;padding:0;margin:0;border:0;background:none;color:inherit;
       font:inherit;text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -1756,7 +1758,7 @@ function renderNowPlaying() {
       h += '<div class="np-now">';
       h += '<div class="np-now-label">◄ מנגן עכשיו</div>';
       h += songLink(c.artist, c.title, '<span class="np-title">' + esc(c.title) + flagChip(c.flag) + '</span>' +
-        '<span class="np-artist">' + esc(c.artist) + '</span>');
+        '<span class="np-artist">' + esc(c.artist) + '</span>', '', s.slug);
       // Timing info
       const recogTs = c.recognized_at || '';
       const durSec = c.duration_seconds || 0;
@@ -1782,7 +1784,7 @@ function renderNowPlaying() {
       h += '<div class="np-prev">';
       h += '<div class="np-prev-label">▸ קודם</div>';
       h += songLink(prev.artist, prev.title, '<span class="np-prev-title">' + esc(prev.title) + flagChip(rowFlag(prev)) + '</span>' +
-        '<span class="np-prev-artist">' + esc(prev.artist) + '</span>');
+        '<span class="np-prev-artist">' + esc(prev.artist) + '</span>', '', s.slug);
       h += '</div>';
     }
 
@@ -1805,7 +1807,7 @@ function renderNowPlaying() {
    so a later search or tap re-downloads only if the file changed.
    Row: [artist, title, total_plays, last_unix_s, last_station_i,
          [day_i, station_i, n, ...]]; days[] are Israel dates, oldest first. */
-const songState = { index: null, hay: null, byKey: null, loading: null, failed: false, selected: null, timer: null, modal: null };
+const songState = { index: null, hay: null, byKey: null, loading: null, failed: false, timer: null, modal: null };
 const SONG_HITS_MAX = 8;
 
 function ensureSongIndex() {
@@ -1845,19 +1847,46 @@ function songMatches(query) {
 /* Counts for one song row. today = Israel date "YYYY-MM-DD" (defaults to now).
    An index built before midnight still answers correctly: "today" falls
    after its last day and simply has no plays yet. */
-function songCounts(row, today) {
+/* Station-aware unpacking of one row (see build_song_index for the layout).
+   station = a slug for that station only, null for all stations. */
+function songPerStation(row) {
+  const idx = songState.index, out = {};
+  const p = row[6] || [];
+  for (let i = 0; i < p.length; i += 3) out[idx.stations[p[i]]] = { n: p[i + 1], last: p[i + 2] };
+  return out;
+}
+
+/* Counts for one song row. today = Israel date "YYYY-MM-DD" (defaults to now).
+   An index built before midnight still answers correctly: "today" falls
+   after its last day and simply has no plays yet (and no play times). */
+function songCounts(row, today, station) {
   const idx = songState.index;
   const days = idx.days;
   const ti = days.length - 1 + (dayNum(today || ilDate()) - dayNum(days[days.length - 1]));
-  const out = { today: 0, week: 0, month: 0, total: row[2], perDay: days.map(() => 0), todayBy: {}, monthBy: {} };
+  const out = { today: 0, week: 0, month: 0, total: row[2], last: row[3], lastSlug: row[4] != null ? idx.stations[row[4]] : null,
+    perDay: days.map(() => 0), todayBy: {}, monthBy: {}, times: [] };
   const p = row[5] || [];
   for (let i = 0; i < p.length; i += 3) {
     const d = p[i], slug = idx.stations[p[i + 1]], n = p[i + 2];
+    if (station && slug !== station) continue;
     out.month += n;
     out.perDay[d] += n;
     out.monthBy[slug] = (out.monthBy[slug] || 0) + n;
     if (d === ti) { out.today += n; out.todayBy[slug] = (out.todayBy[slug] || 0) + n; }
     if (d > ti - 7 && d <= ti) out.week += n;
+  }
+  if (ti === days.length - 1) {
+    const tt = row[7] || [];
+    for (let i = 0; i < tt.length; i += 2) {
+      const slug = idx.stations[tt[i]];
+      if (!station || slug === station) out.times.push({ slug, unix: tt[i + 1] });
+    }
+  }
+  if (station) {
+    const ps = songPerStation(row)[station];
+    out.total = ps ? ps.n : 0;
+    out.last = ps ? ps.last : null;
+    out.lastSlug = ps ? station : null;
   }
   return out;
 }
@@ -1865,7 +1894,6 @@ function songCounts(row, today) {
 function onSongSearch() {
   clearTimeout(songState.timer);
   songState.timer = setTimeout(async () => {
-    songState.selected = null;
     if (normSong(document.getElementById('songSearch').value)) {
       if (!songState.index) renderSongResults();   // "loading..."
       await ensureSongIndex();
@@ -1874,7 +1902,12 @@ function onSongSearch() {
   }, 150);
 }
 
-function selectSong(i) { songState.selected = i; renderSongResults(); }
+/* A search hit opens the same popup as a tapped song name, for the station
+   picked in the top pills (or all stations). */
+function selectSong(i) {
+  const r = songState.index.songs[i];
+  openSongStats(r[0], r[1], null, activeStation);
+}
 
 function renderSongResults() {
   const el = document.getElementById('songResults');
@@ -1890,56 +1923,86 @@ function renderSongResults() {
       helpTip('השמות הם כמו ששזאם מזהה אותם, לפעמים באנגלית. נסו מילה אחת מהשם או את שם האמן.') + '</div>';
     return;
   }
-  const sel = songState.selected != null ? songState.selected : (hits.length === 1 ? hits[0] : null);
-  let h = '';
-  if (sel == null || hits.length > 1) {
-    h += '<div class="song-hits">';
-    hits.slice(0, SONG_HITS_MAX).forEach(i => {
-      const r = songState.index.songs[i], c = songCounts(r);
-      h += '<button type="button" class="song-hit" data-song="' + i + '"' + (i === sel ? ' aria-pressed="true"' : '') + '>' +
-        '<span class="song-hit-name">' + esc(r[1]) + ' <span>· ' + esc(r[0]) + '</span></span>' +
-        '<span class="chip' + (c.today ? ' chip-ok' : '') + '">' + c.today + ' היום · ' + c.week + ' בשבוע</span></button>';
-    });
-    h += '</div>';
-    if (hits.length > SONG_HITS_MAX) h += '<div class="song-note">ועוד ' + (hits.length - SONG_HITS_MAX) + ' שירים. הוסיפו מילה כדי לדייק.</div>';
-  }
-  if (sel != null) h += songAnswer(songState.index.songs[sel]);
+  let h = '<div class="song-hits">';
+  hits.slice(0, SONG_HITS_MAX).forEach(i => {
+    const r = songState.index.songs[i], c = songCounts(r, null, activeStation);
+    h += '<button type="button" class="song-hit" data-song="' + i + '">' +
+      '<span class="song-hit-name">' + esc(r[1]) + ' <span>· ' + esc(r[0]) + '</span></span>' +
+      '<span class="chip' + (c.today ? ' chip-ok' : '') + '">' + c.today + ' היום · ' + c.week + ' בשבוע</span></button>';
+  });
+  h += '</div>';
+  if (hits.length > SONG_HITS_MAX) h += '<div class="song-note">ועוד ' + (hits.length - SONG_HITS_MAX) + ' שירים. הוסיפו מילה כדי לדייק.</div>';
   el.innerHTML = h;
   el.onclick = e => { const b = e.target.closest && e.target.closest('.song-hit'); if (b) selectSong(Number(b.dataset.song)); };
 }
 
-function songAnswer(row) {
-  const idx = songState.index, c = songCounts(row);
+function ilTime(unix) {
+  return new Date(unix * 1000).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' });
+}
+
+function songAnswer(row, station) {
+  const idx = songState.index, c = songCounts(row, null, station);
+  const st = station ? (stationBySlug(station) || { name: station, color: 'var(--muted)' }) : null;
   const card = (v, label, tone, tipText) => '<div class="stat-card' + (tone ? ' tone-' + tone : '') + '"><div class="stat-card-value">' + v +
     '</div><div class="stat-card-label">' + label + (tipText ? ' ' + helpTip(tipText) : '') + '</div></div>';
   let h = '<div class="song-answer">';
   h += '<div class="song-answer-title">' + esc(row[1]) + '</div><div class="song-answer-artist">' + esc(row[0]) + '</div>';
+
+  // Station chips: the station it was tapped on comes first in importance,
+  // "all stations" is one tap away.
+  const per = songPerStation(row);
+  const slugs = Object.keys(per).sort((a, b) => per[b].n - per[a].n);
+  if (station && !per[station]) slugs.unshift(station);
+  h += '<div class="song-stations" role="group" aria-label="סינון לפי תחנה">';
+  h += '<button type="button" class="pill' + (!station ? ' active' : '') + '" data-song-station="" aria-pressed="' + !station + '">כל התחנות</button>';
+  slugs.forEach(sl => {
+    const s2 = stationBySlug(sl) || { name: sl, color: 'var(--muted)' };
+    h += '<button type="button" class="pill' + (sl === station ? ' active' : '') + '" data-song-station="' + escAttr(sl) + '" aria-pressed="' + (sl === station) + '">' +
+      '<span class="dot-sm" style="background:' + s2.color + '"></span>' + esc(s2.name) + '</button>';
+  });
+  h += '</div>';
+
+  const where = st ? ' ב' + esc(st.name) : '';
   h += '<div class="stat-cards">' +
-    card(c.today, 'היום', c.today ? 'accent' : '', 'מחצות לפי שעון ישראל, בכל התחנות') +
+    card(c.today, 'היום' + where, c.today ? 'accent' : '', 'מחצות לפי שעון ישראל' + (st ? '' : ', בכל התחנות')) +
     card(c.week, '7 ימים', '') + card(c.month, '30 ימים', '') +
-    card(row[2], 'סה״כ', '', 'כל ההשמעות שנקלטו מאז שהאיסוף התחיל ביולי 2026') + '</div>';
-  const by = c.today ? c.todayBy : c.monthBy;
-  const slugs = Object.keys(by).sort((a, b) => by[b] - by[a]);
-  if (slugs.length) {
-    h += '<div class="song-stations"><span class="song-meta">' + (c.today ? 'היום לפי תחנה:' : '30 ימים לפי תחנה:') + '</span>';
-    slugs.forEach(sl => {
-      const st = stationBySlug(sl) || { name: sl, color: 'var(--muted)' };
-      h += '<span class="chip"><span class="dot-sm" style="background:' + st.color + '"></span>' + esc(st.name) + ' ' + by[sl] + '</span>';
+    card(c.total, 'סה״כ', '', 'כל ההשמעות שנקלטו' + (st ? ' בתחנה הזו' : '') + ' מאז שהאיסוף התחיל ביולי 2026') + '</div>';
+
+  if (c.times.length) {
+    h += '<div class="song-times"><span class="song-meta">שעות היום:</span>';
+    c.times.forEach(x => {
+      const s2 = stationBySlug(x.slug) || { name: x.slug, color: 'var(--muted)' };
+      h += '<span class="chip"' + (st ? '' : ' title="' + escAttr(s2.name) + '"') + '>' +
+        (st ? '' : '<span class="dot-sm" style="background:' + s2.color + '"></span>') + ilTime(x.unix) + '</span>';
     });
     h += '</div>';
   }
-  if (row[3]) {
-    const ts = new Date(row[3] * 1000).toISOString();
-    const lst = row[4] != null ? stationBySlug(idx.stations[row[4]]) : null;
-    h += '<div class="song-meta">🕐 הושמע לאחרונה <span class="time-ago" data-ts="' + ts + '">' + timeAgo(ts) + '</span>' +
-      (lst ? ' ב' + esc(lst.name) : '') + '</div>';
+  if (!st) {
+    const by = c.today ? c.todayBy : c.monthBy;
+    const order = Object.keys(by).sort((a, b) => by[b] - by[a]);
+    if (order.length) {
+      h += '<div class="song-stations"><span class="song-meta">' + (c.today ? 'היום לפי תחנה:' : '30 ימים לפי תחנה:') + '</span>';
+      order.forEach(sl => {
+        const s2 = stationBySlug(sl) || { name: sl, color: 'var(--muted)' };
+        h += '<span class="chip"><span class="dot-sm" style="background:' + s2.color + '"></span>' + esc(s2.name) + ' ' + by[sl] + '</span>';
+      });
+      h += '</div>';
+    }
+  }
+  if (c.last) {
+    const ts = new Date(c.last * 1000).toISOString();
+    const lst = c.lastSlug ? stationBySlug(c.lastSlug) : null;
+    h += '<div class="song-meta">🕐 הושמע לאחרונה' + (st ? ' בתחנה הזו' : '') + ' <span class="time-ago" data-ts="' + ts + '">' + timeAgo(ts) + '</span>' +
+      (!st && lst ? ' ב' + esc(lst.name) : '') + '</div>';
+  } else if (st) {
+    h += '<div class="song-meta">לא הושמע בתחנה הזו מאז שהאיסוף התחיל.</div>';
   }
   const max = Math.max(1, ...c.perDay);
   const lastI = idx.days.length - 1;
-  h += '<div class="song-strip" role="img" aria-label="השמעות ביום, 30 ימים">';
+  h += '<div class="song-strip" role="img" aria-label="השמעות ביום, 30 ימים' + where + '">';
   c.perDay.forEach((n, i) => {
     h += '<div class="song-strip-bar' + (n ? '' : ' zero') + (i === lastI ? ' today' : '') + '" style="height:' +
-      (n ? Math.max(8, Math.round(n / max * 100)) : 4) + '%" title="' + idx.days[i] + ': ' + n + '"></div>';
+      (n ? Math.max(8, Math.round(n / max * 100)) : 4) + '%' + (st ? ';background:' + st.color : '') + '" title="' + idx.days[i] + ': ' + n + '"></div>';
   });
   h += '</div><div class="song-strip-label"><span>לפני 30 יום</span><span>היום</span></div>';
   h += '<div class="np-actions" style="margin-top:var(--sp-3)"><a href="' + spotifySearchUrl(row[0], row[1]) +
@@ -1950,10 +2013,12 @@ function songAnswer(row) {
 /* A song name anywhere on the page (Now cards, top songs, cross-station,
    history): a button that opens that song's stats in the song:card popup.
    inner is already-escaped HTML; artist/title go into data-* raw (escAttr),
-   so the lookup key matches the data exactly. */
-function songLink(artist, title, inner, cls) {
+   so the lookup key matches the data exactly. station (a slug) is where the
+   name was tapped: the popup then answers for that station first. */
+function songLink(artist, title, inner, cls, station) {
   return '<button type="button" class="song-link' + (cls ? ' ' + cls : '') + '" data-sa="' + escAttr(artist || '') +
-    '" data-st="' + escAttr(title || '') + '" aria-label="' + escAttr('נתוני השמעה: ' + (title || '') + ' - ' + (artist || '')) + '">' + inner + '</button>';
+    '" data-st="' + escAttr(title || '') + '"' + (station ? ' data-ss="' + escAttr(station) + '"' : '') +
+    ' aria-label="' + escAttr('נתוני השמעה: ' + (title || '') + ' - ' + (artist || '')) + '">' + inner + '</button>';
 }
 
 function songRowFor(artist, title) {
@@ -1967,9 +2032,9 @@ function songRowFor(artist, title) {
 }
 
 /* drill: the dataset of a top-songs row, so the popup can offer the old
-   "show these plays in History" drill-down. */
-async function openSongStats(artist, title, drill) {
-  songState.modal = { artist, title, drill: drill || null };
+   "show these plays in History" drill-down. station: slug or null (all). */
+async function openSongStats(artist, title, drill, station) {
+  songState.modal = { artist, title, drill: drill || null, station: station || null };
   const m = document.getElementById('songModal');
   m.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -1993,7 +2058,7 @@ function renderSongModal() {
   const body = document.getElementById('songModalBody');
   let h = secTag('song:card');
   const row = songRowFor(mo.artist, mo.title);
-  if (row) h += songAnswer(row);
+  if (row) h += songAnswer(row, mo.station);
   else {
     h += '<div class="song-answer"><div class="song-answer-title">' + esc(mo.title) + '</div><div class="song-answer-artist">' + esc(mo.artist) + '</div>';
     const kind = rowFlag({ artist: mo.artist, title: mo.title });
@@ -2011,6 +2076,8 @@ document.addEventListener('click', e => {
   const t = e.target;
   if (!t || !t.closest) return;
   if (t.closest('[data-song-close]')) { closeSongModal(); return; }
+  const chip = t.closest('[data-song-station]');
+  if (chip && songState.modal) { songState.modal.station = chip.dataset.songStation || null; renderSongModal(); return; }
   if (t.closest('[data-song-drill]') && songState.modal && songState.modal.drill) {
     const ds = songState.modal.drill;
     closeSongModal();
@@ -2018,7 +2085,7 @@ document.addEventListener('click', e => {
     return;
   }
   const link = t.closest('.song-link');
-  if (link) { e.preventDefault(); openSongStats(link.dataset.sa, link.dataset.st); }
+  if (link) { e.preventDefault(); openSongStats(link.dataset.sa, link.dataset.st, null, link.dataset.ss || null); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSongModal(); });
 
@@ -2136,7 +2203,7 @@ function onTopRowClick(e) {
 function onTopSongClick(e) {
   const row = e.target.closest('.top-row');
   if (!row || e.target.closest('a')) return;
-  openSongStats(row.dataset.artist, row.dataset.title, Object.assign({}, row.dataset));
+  openSongStats(row.dataset.artist, row.dataset.title, Object.assign({}, row.dataset), activeStation);
 }
 
 function drillToHistory(ds) {
@@ -2465,7 +2532,7 @@ function renderHistory() {
   shown.forEach(t => {
     h += '<div class="hist-item">';
     h += '<span class="hist-station" style="color:' + color(t.station_slug) + '">' + esc(name(t.station_slug)) + '</span>';
-    h += songLink(t.artist, t.title, '<span class="hist-artist">' + esc(t.artist) + '</span> - <span class="hist-title">' + esc(t.title) + '</span>' + flagChip(rowFlag(t)), 'hist-info');
+    h += songLink(t.artist, t.title, '<span class="hist-artist">' + esc(t.artist) + '</span> - <span class="hist-title">' + esc(t.title) + '</span>' + flagChip(rowFlag(t)), 'hist-info', t.station_slug);
     h += '<span class="hist-time">' + timeAgo(t.recognized_at) + '</span>';
     h += '</div>';
   });

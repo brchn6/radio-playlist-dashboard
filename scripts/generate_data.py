@@ -775,8 +775,13 @@ def build_song_index(tracks: list[dict[str, Any]], now: datetime, slugs: list[st
       days      ["YYYY-MM-DD", ...] oldest first, last = today (Israel)
       stations  slugs; cells refer to them by index
       songs     [artist, title, total_plays, last_unix_s, last_station_i,
-                 [day_i, station_i, n, day_i, station_i, n, ...]]
+                 [day_i, station_i, n, ...],           window cells
+                 [station_i, total_n, last_unix_s, ...], per station, all time
+                 [station_i, unix_s, ...]]             today's plays, oldest first
                 ordered by plays in the window, most first
+
+    The per-station parts let the page answer for the station a song was
+    tapped on ("played 4 times today on 88FM, at 08:12 ...").
 
     Spelling variants are one song (song_key) shown with the newest spelling.
     total_plays counts every play in `tracks` (all time); cells only the window.
@@ -789,17 +794,24 @@ def build_song_index(tracks: list[dict[str, Any]], now: datetime, slugs: list[st
     for t in tracks:
         e = acc.get(song_key(t))
         if e is None:
-            e = acc[song_key(t)] = {"t": t, "n": 0, "w": 0, "cells": defaultdict(int)}
+            e = acc[song_key(t)] = {"t": t, "n": 0, "w": 0, "cells": defaultdict(int),
+                                    "st": {}, "today": []}
         e["n"] += 1
         if t["_dt"] > e["t"]["_dt"]:
             e["t"] = t
+        si = st_i.get(t["station_slug"])
+        unix = int(t["_dt"].timestamp())
+        if si is not None:
+            n, last = e["st"].get(si, (0, 0))
+            e["st"][si] = (n + 1, max(last, unix))
         di = day_i.get(t["_il"].date().isoformat())
         if di is None:
             continue
         e["w"] += 1
-        si = st_i.get(t["station_slug"])
         if si is not None:
             e["cells"][(di, si)] += 1
+            if di == len(day_list) - 1:
+                e["today"].append((unix, si))
     songs = []
     for e in sorted((e for e in acc.values() if e["w"]),
                     key=lambda e: (-e["w"], song_key(e["t"]))):
@@ -807,8 +819,14 @@ def build_song_index(tracks: list[dict[str, Any]], now: datetime, slugs: list[st
         flat: list[int] = []
         for (di, si), n in sorted(e["cells"].items()):
             flat += [di, si, n]
+        per_st: list[int] = []
+        for si, (n, lu) in sorted(e["st"].items()):
+            per_st += [si, n, lu]
+        today_t: list[int] = []
+        for unix, si in sorted(e["today"]):
+            today_t += [si, unix]
         songs.append([last["artist"], last["title"], e["n"], int(last["_dt"].timestamp()),
-                      st_i.get(last["station_slug"]), flat])
+                      st_i.get(last["station_slug"]), flat, per_st, today_t])
     return {"days": day_list, "stations": list(slugs), "tz": "Asia/Jerusalem", "songs": songs}
 
 

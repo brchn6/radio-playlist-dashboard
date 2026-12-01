@@ -23,6 +23,10 @@ Checks:
      newest spelling; last play and its station are the newest play
   6. songs are ordered by plays in the window, most first
   7. unknown station slugs do not crash and are not counted per station
+  8. per station: all-time plays and the last play on that station
+     (Bar, 2026-12-01: "the same station is the most important thing")
+  9. today's play times per station (Israel day), oldest first, so the page
+     can list "08:12, 11:40" on the station it was opened from
 
 Run:  .venv/bin/python tests/verify_song_index.py      (exit 0 = pass)
 """
@@ -124,6 +128,21 @@ def main() -> int:
     d = by_title.get("y")
     check(d is not None and d[2] == 1 and d[5] == [] and d[4] is None and isinstance(d[3], int),
           f"unknown slug kept in totals, no station cell (got {d})")
+
+    print("8. per-station totals and last play")
+    ts = lambda iso: int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
+    per = {SLUGS[a[6][i]]: (a[6][i + 1], a[6][i + 2]) for i in range(0, len(a[6]), 3)} if a and len(a) > 6 else {}
+    check(per == {"galgalatz": (2, ts("2026-11-30T08:00:00Z")), "kan-88": (1, ts("2026-11-30T09:00:00Z")),
+                  "galil": (2, ts("2026-11-29T12:00:00Z"))},
+          f"song A per station (all-time n, last) incl. the 40-day-old galil play (got {per})")
+    check(d is not None and len(d) > 6 and d[6] == [], f"unknown slug: no per-station entry (got {d and d[6:]})")
+
+    print("9. today's play times per station")
+    tt = [(SLUGS[a[7][i]], a[7][i + 1]) for i in range(0, len(a[7]), 2)] if a and len(a) > 7 else None
+    check(tt == [("galgalatz", ts("2026-11-29T22:30:00Z")), ("galgalatz", ts("2026-11-30T08:00:00Z")),
+                 ("kan-88", ts("2026-11-30T09:00:00Z"))],
+          f"song A today's times, Israel day, oldest first (got {tt})")
+    check(b is not None and len(b) > 7 and b[7] == [], f"song B: no plays today -> empty (got {b and b[7:]})")
 
     print(f"\n{'ALL PASSED' if not FAILS else f'{len(FAILS)} FAILED'}")
     return 1 if FAILS else 0
